@@ -24,6 +24,24 @@
 
 ![](docs/webui.jpg)
 
+## Next.js 创作工作台（新版前端） ✨
+
+项目同时提供一个与 Python 生成引擎分离的现代化 Next.js 工作台。Python 继续负责脚本、素材、配音、字幕和视频渲染，Next.js 负责交互体验。
+
+- **TypeScript + Next.js + Tailwind CSS** 前端
+- Gemini 风格的实时生成 Feed 与动态创作进度展示
+- 任务历史、语音试听、成片预览、打开文件、全屏和下载流程
+
+如需使用新版 Next.js 工作台，请运行：
+
+```powershell
+.\\webui-next.bat
+```
+
+工作台默认运行在 `http://127.0.0.1:3000`，Python API 运行在 `http://127.0.0.1:8080`；原有的 Streamlit 工作流仍可通过 `webui.bat` 使用。
+
+---
+
 <h4 align="center">API</h4>
 
 ![](docs/api.jpg)
