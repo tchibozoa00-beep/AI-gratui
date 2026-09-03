@@ -29,6 +29,7 @@ from app.services import (
     video,
     volcengine_seedance,
     voice,
+    youtube_music,
 )
 from app.services import upload_post
 from app.services import state as sm
@@ -84,6 +85,13 @@ _VIDEO_MUSIC_PROVIDERS = {
         "suffix": ".mp3",
         "warning_code": "elevenlabs_bgm_failed",
         "display_name": "ElevenLabs",
+    },
+    "youtube": {
+        "service": youtube_music,
+        "error_type": youtube_music.YouTubeMusicError,
+        "suffix": ".mp3",
+        "warning_code": "",
+        "display_name": "YouTube",
     },
 }
 
@@ -596,9 +604,14 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
         )
         return ""
 
+    is_word_level = getattr(params, "subtitle_display_mode", "sentence") == "word_by_word"
+
     if subtitle_provider == "edge":
         voice.create_subtitle(
-            text=video_script, sub_maker=sub_maker, subtitle_file=subtitle_path
+            text=video_script,
+            sub_maker=sub_maker,
+            subtitle_file=subtitle_path,
+            word_level=is_word_level,
         )
         if not os.path.exists(subtitle_path):
             # Edge 字幕偶尔会因为时间轴与文案无法匹配而没有产出文件。这里不能
@@ -612,9 +625,14 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
             return ""
 
     if subtitle_provider == "whisper":
-        subtitle.create(audio_file=audio_file, subtitle_file=subtitle_path)
-        logger.info("\n\n## correcting subtitle")
-        subtitle.correct(subtitle_file=subtitle_path, video_script=video_script)
+        subtitle.create(
+            audio_file=audio_file,
+            subtitle_file=subtitle_path,
+            word_level=is_word_level,
+        )
+        if not is_word_level:
+            logger.info("\n\n## correcting subtitle")
+            subtitle.correct(subtitle_file=subtitle_path, video_script=video_script)
 
     subtitle_lines = subtitle.file_to_subtitles(subtitle_path)
     if not subtitle_lines:
@@ -889,8 +907,10 @@ def generate_final_videos(
                 )
                 bgm_file_override = generated_bgm_path
             except video_music_provider["error_type"] as exc:
-                # 视频、旁白和字幕都已生成时，第三方配乐临时失败不应浪费整条
-                # 任务。当前视频明确禁用 BGM，并把降级结果返回 WebUI 提醒用户。
+                if params.bgm_type == "youtube":
+                    logger.error(f"YouTube music generation failed, stopping task: {exc}")
+                    _mark_task_failed(task_id, "bgm", str(exc))
+                    return None, None, warnings
                 logger.warning(
                     f"{display_name} BGM generation failed: task_id={task_id}, "
                     f"video_index={index}, error={exc}"
