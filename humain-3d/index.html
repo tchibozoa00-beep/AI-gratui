@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Léo</title>
+  <script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from "three";
+import { ExplainerStage } from "/core/runtime/stage.js";
+import { clamp, lerp, smoothstep } from "/core/runtime/motion.js";
+import { createPhysicalWorld, drawMonumentType } from "/core/runtime/physical-world.js";
+
+const DUR = 14, TAU = Math.PI * 2;
+const st = new ExplainerStage({
+  id: "leo-3d", title: document.title, duration: DUR, bg: "#EDE6DC",
+  events: [
+    ...[0.9,1.38,1.86,2.34,2.82,3.3,3.78,4.26].map((t)=>({ t, sfx: "click", gain: 0.22 })),
+    { t: 5.3, sfx: "pop" }, { t: 8.9, sfx: "riser" }, { t: 9.3, sfx: "impact", gain: 0.45 },
+    { t: 12.6, sfx: "chime" }
+  ]
+});
+st.meta.bgm = "bento_warm";
+Object.defineProperties(st, { width: { get: () => st.W }, height: { get: () => st.H } });
+st.minimalHud = true;
+
+const world = createPhysicalWorld("gallery-daylight", { fov: 32, fogDensity: 0.01, floorColor: "#E2D6C6", exposure: 1.0 });
+const { scene, camera, sun } = world;
+scene.add(sun.target);
+sun.position.set(3.5, 7, 5);
+sun.shadow.bias = -0.0002;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 0.5, far: 25 });
+sun.shadow.camera.updateProjectionMatrix();
+
+// ---------- materials ----------
+const M = (color, rough = 0.6, extra = {}) => new THREE.MeshPhysicalMaterial({ color, roughness: rough, ...extra });
+const skin = M("#C98D66", 0.5, { sheen: 0.5, sheenColor: new THREE.Color("#F2B99A"), clearcoat: 0.12, clearcoatRoughness: 0.6 });
+const hoodie = M("#E4572E", 0.85, { sheen: 1, sheenColor: new THREE.Color("#FF9A7A") });
+const jeans = M("#2E4A7D", 0.8, { sheen: 0.6, sheenColor: new THREE.Color("#6F8FC8") });
+const sneaker = M("#F6F4EF", 0.45);
+const sole = M("#3A3A40", 0.7);
+const hair = M("#2A1A12", 0.55, { sheen: 1, sheenColor: new THREE.Color("#6B4A33") });
+const eyeW = M("#FFFFFF", 0.1, { clearcoat: 1 });
+const iris = M("#3B2414", 0.15, { clearcoat: 1 });
+const dark = M("#1A1210", 0.4);
+const lip = M("#A2584A", 0.5);
+const sh = (m) => { m.castShadow = true; m.receiveShadow = true; return m; };
+const cap = (r, len, mat, y = -len / 2 - r) => { const m = sh(new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 8, 20), mat)); m.position.y = y; return m; };
+const ball = (r, mat, x = 0, y = 0, z = 0) => { const m = sh(new THREE.Mesh(new THREE.SphereGeometry(r, 40, 28), mat)); m.position.set(x, y, z); return m; };
+const G = (parent, x = 0, y = 0, z = 0) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g; };
+
+// ---------- "Léo": stylised human, articulated skeleton ----------
+const root = G(scene);
+const pelvis = G(root, 0, 0.89, 0);
+const hipBlock = ball(0.16, jeans, 0, 0.03, 0); hipBlock.scale.set(1.3, 0.85, 0.95); pelvis.add(hipBlock);
+// legs
+const legs = [];
+for (const s of [-1, 1]) {
+  const hip = G(pelvis, 0.1 * s, 0, 0);
+  hip.add(cap(0.09, 0.24, jeans, -0.19));
+  const knee = G(hip, 0, -0.4, 0);
+  knee.add(ball(0.078, jeans));
+  knee.add(cap(0.072, 0.26, jeans, -0.19));
+  const ankle = G(knee, 0, -0.4, 0);
+  const shoe = sh(new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.13, 8, 20), sneaker));
+  shoe.rotation.x = Math.PI / 2; shoe.scale.x = 1.15; shoe.position.set(0, -0.03, 0.05); ankle.add(shoe);
+  const sl = sh(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.025, 0.27), sole)); sl.position.set(0, -0.075, 0.05); ankle.add(sl);
+  legs.push({ hip, knee, ankle });
+}
+// torso
+const spine = G(pelvis, 0, 0.05, 0);
+const torso = cap(0.17, 0.3, hoodie, 0.26); torso.scale.set(1.28, 1, 0.82); spine.add(torso);
+const pocket = ball(0.12, hoodie, 0, 0.12, 0.1); pocket.scale.set(1.2, 0.5, 0.45); spine.add(pocket);
+const chest = G(spine, 0, 0.47, 0);
+const hood = sh(new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.045, 16, 40), hoodie));
+hood.rotation.x = Math.PI / 2 - 0.25; hood.position.set(0, 0.08, -0.02); chest.add(hood);
+for (const s of [-1, 1]) {   // drawstrings
+  const d = sh(new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.12), sneaker));
+  d.position.set(0.035 * s, -0.0, 0.13); chest.add(d);
+}
+const neck = sh(new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.12, 20), skin)); neck.position.y = 0.12; chest.add(neck);
+// head
+const head = G(chest, 0, 0.29, 0);
+const skull = ball(0.155, skin); skull.scale.set(0.93, 1.08, 1); head.add(skull);
+const jaw = ball(0.11, skin, 0, -0.07, 0.03); jaw.scale.set(1, 0.85, 1); head.add(jaw);
+for (const s of [-1, 1]) { const ear = ball(0.035, skin, 0.145 * s, 0, -0.01); ear.scale.set(0.5, 1, 0.8); head.add(ear); }
+const hairCap = sh(new THREE.Mesh(new THREE.SphereGeometry(0.168, 40, 24, 0, TAU, 0, Math.PI * 0.55), hair));
+hairCap.scale.set(0.98, 1.1, 1.06); hairCap.rotation.x = -0.35; hairCap.position.set(0, 0.02, -0.01); head.add(hairCap);
+const fringe = ball(0.09, hair, 0.03, 0.12, 0.1); fringe.scale.set(1.5, 0.55, 0.8); fringe.rotation.z = -0.3; head.add(fringe);
+const eyes = [];
+for (const s of [-1, 1]) {
+  const e = G(head, 0.052 * s, 0.015, 0.128);
+  const w = ball(0.029, eyeW); w.scale.z = 0.7; e.add(w);
+  const ir = ball(0.017, iris, 0, 0, 0.017); ir.scale.z = 0.5; e.add(ir);
+  const glint = new THREE.Mesh(new THREE.SphereGeometry(0.005, 8, 6), new THREE.MeshBasicMaterial({ color: "#fff" }));
+  glint.position.set(0.006, 0.007, 0.026); e.add(glint);
+  const lid = new THREE.Mesh(new THREE.SphereGeometry(0.031, 24, 12, 0, TAU, 0, Math.PI / 2), skin); lid.scale.z = 0.75; e.add(lid);
+  const brow = sh(new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.011, 0.012), dark));
+  brow.position.set(0.052 * s, 0.062, 0.14); brow.rotation.z = -0.12 * s; head.add(brow);
+  eyes.push({ ir, glint, lid, brow, s });
+}
+const nose = ball(0.02, skin, 0, -0.025, 0.155); nose.scale.set(1, 1.2, 1); head.add(nose);
+const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.006, 10, 24, Math.PI), lip);
+mouth.rotation.z = Math.PI; mouth.position.set(0, -0.068, 0.14); head.add(mouth);
+// arms
+const arms = [];
+for (const s of [-1, 1]) {
+  const shoulder = G(chest, 0.235 * s, 0.03, 0);
+  shoulder.add(ball(0.072, hoodie));
+  shoulder.add(cap(0.066, 0.17, hoodie, -0.14));
+  const elbow = G(shoulder, 0, -0.29, 0);
+  elbow.add(ball(0.058, hoodie));
+  elbow.add(cap(0.056, 0.16, hoodie, -0.12));
+  const cuff = sh(new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 0.035, 16), hoodie)); cuff.position.y = -0.24; elbow.add(cuff);
+  const wrist = G(elbow, 0, -0.26, 0);
+  const palm = ball(0.048, skin, 0, -0.045, 0); palm.scale.set(0.75, 1.15, 0.5); wrist.add(palm);
+  const thumb = cap(0.016, 0.035, skin, -0.03); thumb.position.set(-0.03 * s * -1, -0.03, 0.025); thumb.rotation.z = 0.5 * s; wrist.add(thumb);
+  arms.push({ shoulder, elbow, wrist, thumb, s });
+}
+
+// ---------- animation ----------
+function pose(t) {
+  // walk in (0.5 → 4.5), turn to camera (4.2 → 5.2)
+  const walking = t > 0.5 && t < 4.5;
+  const walkAmt = smoothstep(0.5, 0.9, t) * (1 - smoothstep(4.2, 4.6, t));
+  root.position.x = lerp(-3.0, 0, smoothstep(0.5, 4.5, t) * 0.92 + smoothstep(4.0, 4.6, t) * 0.08);
+  root.rotation.y = lerp(Math.PI / 2 * 0.6, 0, smoothstep(4.2, 5.2, t)) + smoothstep(12.4, 14, t) * -0.2;
+  const ph = t * 6.6;
+  let pelvisY = 0.89, pelvisRotZ = 0, spineX = 0.04 * walkAmt, headX = 0, headY = 0, headZ = 0;
+  const L = [0, 0], K = [0.05, 0.05];
+  const A = [{ x: 0, z: 0, ex: -0.15 }, { x: 0, z: 0, ex: -0.15 }];
+  for (let i = 0; i < 2; i++) {
+    const p = ph + i * Math.PI;
+    L[i] = -Math.sin(p) * 0.5 * walkAmt;
+    K[i] += Math.max(0, Math.cos(p)) * 0.75 * walkAmt;
+    A[i].x = Math.sin(p) * 0.45 * walkAmt;
+    A[i].ex -= 0.25 * walkAmt;
+    A[i].z = -0.08 * arms[i].s;
+  }
+  pelvisY -= (1 - Math.abs(Math.cos(ph))) * 0.03 * walkAmt;
+  pelvisRotZ = Math.sin(ph) * 0.04 * walkAmt;
+  headY = walking ? Math.sin(t * 0.9) * 0.2 * walkAmt : 0;
+
+  // idle breathing
+  spine.scale.set(1 + Math.sin(t * 2.2) * 0.008, 1, 1);
+
+  // wave with right arm (5.3 → 8.6)
+  const wave = smoothstep(5.2, 5.7, t) * (1 - smoothstep(8.3, 8.8, t));
+  A[1].z = lerp(A[1].z, 2.55, wave);
+  A[1].x = lerp(A[1].x, -0.25, wave);
+  A[1].ex = lerp(A[1].ex, 0, wave);
+  const waveElbowZ = wave * (0.25 + Math.sin(t * 9) * 0.45);
+  headZ += wave * 0.1; headX += wave * -0.05;
+
+  // dance (9.2 → 12.4): knee bounce, hip sway, arm pumps, head bob
+  const dance = smoothstep(9.1, 9.4, t) * (1 - smoothstep(12.2, 12.6, t));
+  const beat = (t - 9.2) * 2.2 * TAU;
+  const bounce = (0.5 + 0.5 * Math.cos(beat)) * dance;
+  K[0] += bounce * 0.45; K[1] += bounce * 0.45;
+  L[0] -= bounce * 0.22; L[1] -= bounce * 0.22;
+  pelvisY -= bounce * 0.06;
+  pelvisRotZ += Math.sin(beat / 2) * 0.09 * dance;
+  root.position.x += Math.sin(beat / 2) * 0.06 * dance;
+  for (let i = 0; i < 2; i++) {
+    const pump = Math.sin(beat / 2 + i * Math.PI);
+    A[i].x = lerp(A[i].x, -0.7 + pump * 0.5, dance);
+    A[i].z = lerp(A[i].z, 0.35 * arms[i].s, dance);
+    A[i].ex = lerp(A[i].ex, -1.5, dance);
+  }
+  headX += Math.cos(beat) * 0.08 * dance; headZ += Math.sin(beat / 2) * -0.1 * dance;
+
+  // final pose: thumbs up (12.6 →)
+  const thumbs = smoothstep(12.5, 13.0, t);
+  A[1].x = lerp(A[1].x, -0.55, thumbs); A[1].z = lerp(A[1].z, 0.75, thumbs); A[1].ex = lerp(A[1].ex, -1.5, thumbs);
+  headZ += thumbs * 0.12;
+
+  pelvis.position.y = pelvisY; pelvis.rotation.z = pelvisRotZ;
+  spine.rotation.x = spineX; spine.rotation.z = -pelvisRotZ * 1.4;
+  head.rotation.set(headX, headY, headZ);
+  for (let i = 0; i < 2; i++) {
+    legs[i].hip.rotation.x = L[i];
+    legs[i].knee.rotation.x = K[i];
+    legs[i].ankle.rotation.x = -(L[i] + K[i]) * 0.6;
+    const a = arms[i];
+    a.shoulder.rotation.set(A[i].x, 0, A[i].z);
+    a.elbow.rotation.set(A[i].ex, 0, i === 1 ? waveElbowZ : 0);
+  }
+  arms[1].thumb.rotation.z = lerp(0.5, -1.2, thumbs) * arms[1].s;
+
+  // face: blink, eye tracking, smile grows, brows lift
+  let blink = 0;
+  for (const b of [2.4, 6.9, 10.7, 13.3]) blink = Math.max(blink, 1 - Math.abs(t - b) / 0.08);
+  blink = clamp(blink);
+  const lookX = t < 4.6 ? 0.006 : 0;
+  for (const e of eyes) {
+    e.lid.rotation.x = lerp(-Math.PI * 0.75, -Math.PI * 0.02, blink);
+    e.ir.position.x = lookX; e.glint.position.x = 0.006 + lookX;
+    e.brow.position.y = 0.062 + (wave + thumbs) * 0.008;
+  }
+  const smile = smoothstep(4.8, 5.6, t);
+  mouth.scale.set(1 + smile * 0.35 + dance * 0.15, 1 + smile * 0.5 + dance * 0.4, 1);
+}
+
+function track(t) {
+  const a = lerp(-0.45, 0.3, smoothstep(0, DUR, t)) + smoothstep(9, 12.4, t) * 0.25 - smoothstep(12.4, 14, t) * 0.15;
+  const dist = lerp(6.4, 4.3, smoothstep(4.2, 7.5, t)) + smoothstep(8.6, 9.6, t) * 0.8 - smoothstep(12.3, 13.5, t) * 0.4;
+  const tx = lerp(-1.5, 0, smoothstep(0.4, 4.6, t));
+  const ty = 1.15;
+  camera.position.set(tx + Math.sin(a) * dist, 1.3, Math.cos(a) * dist);
+  camera.lookAt(tx, ty, 0);
+}
+
+const lines = [
+  [0.3, 4.6, "Voici Léo", ""],
+  [5.0, 8.8, "Salut !", "Content de te voir"],
+  [9.2, 12.5, "On danse ?", ""],
+  [12.6, 14, "Abonne-toi", "pour la suite"],
+];
+st.start((t) => {
+  pose(t);
+  track(t);
+  world.renderToStage(st);
+  for (const [a, b, txt, sub] of lines) {
+    const al = smoothstep(a, a + 0.3, t) * (1 - smoothstep(b - 0.3, b, t));
+    if (al <= 0) continue;
+    drawMonumentType(st, {
+      text: txt, subtext: sub, x: st.safe.left + 8, y: st.safe.top + 40 - (1 - al) * 20,
+      size: st.isPortrait ? 118 : 96, subSize: st.isPortrait ? 52 : 40, serif: false,
+      color: "#1C1917", subColor: "#E4572E", maxWidth: st.safe.w * 0.96, alpha: al
+    });
+  }
+  const f = smoothstep(0.35, 0, t) + smoothstep(DUR - 0.4, DUR, t);
+  if (f > 0) { st.ctx.fillStyle = `rgba(0,0,0,${clamp(f)})`; st.ctx.fillRect(0, 0, st.W, st.H); }
+});
+</script>
+</body>
+</html>

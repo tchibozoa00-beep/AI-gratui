@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Comment marche une pyramide de Ponzi</title>
+</head>
+<body>
+<script type="module">
+import { ExplainerStage } from "/core/runtime/stage.js";
+import { TAU, smoothstep } from "/core/runtime/motion.js";
+import { THREE, createPhysicalWorld, PhysicalMaterials, drawMonumentType, drawPhysicalCaption } from "/core/runtime/physical-world.js";
+
+// ---- French, text-driven cut (no voiceover): each beat stays on screen long enough to read ----
+const REAL_DUR = 31;
+// [start, end, headline, subtext, bottom caption, red?]
+const beats = [
+  [0, 4, "10 % par mois.", "Garanti. Sans risque.", "On te fait cette promesse ?", false],
+  [4, 9, "Les premiers gagnent", "Et ils en parlent à tout le monde", "Le sommet touche ses «\u00A0intérêts\u00A0» chaque mois.", false],
+  [9, 14, "D'où vient l'argent ?", "Des nouveaux qui entrent en bas", "Chaque gain = l'argent de quelqu'un d'autre.", false],
+  [14, 18, "Plus de nouveaux ?", "Plus d'argent.", "Il faut toujours plus de monde à la base.", true],
+  [18, 23, "TOUT S'EFFONDRE", "", "Les derniers entrés perdent tout.", true],
+  [23, 27, "Pyramide de Ponzi", "Illégale. Toujours.", "Madoff, 2008 : environ 65 milliards de dollars.", false],
+  [27, REAL_DUR, "Trop beau pour être vrai ?", "C'est une arnaque.", "Envoie ça à quelqu'un qui doit le voir.", false],
+];
+// Real time -> original demo time (collapse of the base starts at demo t = 9.49).
+const warpPts = [[0,0],[4,2],[9,5],[14,8],[18,9.4],[23,13],[27,17],[REAL_DUR,20]];
+const toDemo = (t) => {
+  if (t <= 0) return 0;
+  for (let k = 1; k < warpPts.length; k++) if (t <= warpPts[k][0]) {
+    const [a, A] = warpPts[k-1], [b, B] = warpPts[k]; return A + (B - A) * (t - a) / (b - a);
+  }
+  return 20;
+};
+const chapters = beats.map(([start, end, title]) => ({ start, end, title }));
+const captions = beats.map(([start, end, , , text]) => ({ start, end, text }));
+const st = new ExplainerStage({
+  id: "pyramide-ponzi-fr", title: "Comment marche une pyramide de Ponzi", duration: REAL_DUR,
+  bg: "#F5EDE0", chapters, captions,
+  events: [
+    { t: 0.2, sfx: "chime", gain: 0.7 }, { t: 4, sfx: "pop", gain: 0.7 }, { t: 5.5, sfx: "data_tick", gain: 0.6 },
+    { t: 9, sfx: "whoosh", gain: 0.6 }, { t: 10.5, sfx: "data_tick", gain: 0.6 }, { t: 14, sfx: "riser", gain: 0.7 },
+    { t: 18, sfx: "sub_drop", gain: 1.0 }, { t: 18.6, sfx: "glitch", gain: 0.5 }, { t: 23, sfx: "stamp", gain: 0.9 },
+    { t: 27, sfx: "pop", gain: 0.7 },
+  ],
+});
+st.meta.bgm = "editorial_pulse";
+st.meta.lang = "fr";
+Object.defineProperties(st, { width: { get: () => st.W }, height: { get: () => st.H } });
+const world = createPhysicalWorld("desert-monument", { shadowSpan: 8 });
+const { scene, camera } = world;
+
+function mesh(geometry, material, x, y, z, parent = scene) {
+  const object = new THREE.Mesh(geometry, material);
+  object.position.set(x, y, z);
+  object.castShadow = object.receiveShadow = true;
+  parent.add(object);
+  return object;
+}
+
+camera.zoom = 1.20;
+const gold = PhysicalMaterials.brushedMetal("#E5A823", 0.74, 0.33);
+const tiers = [
+  PhysicalMaterials.stone("#292328"), PhysicalMaterials.stone("#963F26"),
+  PhysicalMaterials.brushedMetal("#BC801A", 0.64, 0.40), gold,
+];
+const seam = PhysicalMaterials.stone("#A94832");
+world.sun.position.set(14, 9, 6);
+const pieces = [];
+
+function block(w, h, d, material, x, y, z, group) {
+  return mesh(new THREE.BoxGeometry(w, h, d), material, x, y, z, group);
+}
+
+// Each pier has an open bore. Its two shells share the same jagged fracture line.
+function pierShell(side, parent) {
+  const outline = new THREE.Shape();
+  const crack = [[0.04, -0.69], [-0.07, -0.35], [0.08, 0.03], [-0.05, 0.29], [0.06, 0.69]];
+  outline.moveTo(side * 0.47, -0.69);
+  for (const [x, y] of crack) outline.lineTo(x, y);
+  outline.lineTo(side * 0.47, 0.69);
+  outline.closePath();
+  const wall = new THREE.ExtrudeGeometry(outline, { depth: 0.15, bevelEnabled: false });
+  for (const z of [-0.47, 0.32]) mesh(wall, tiers[0], 0, 0, z, parent);
+  block(0.15, 1.38, 0.64, tiers[0], side * 0.395, 0, 0, parent);
+  const fracture = new THREE.CurvePath();
+  for (let i = 1; i < crack.length; i++) {
+    fracture.add(new THREE.LineCurve3(new THREE.Vector3(...crack[i - 1], 0.472),
+      new THREE.Vector3(...crack[i], 0.472)));
+  }
+  return mesh(new THREE.TubeGeometry(fracture, 24, 0.017, 6, false), seam, 0, 0, 0, parent);
+}
+
+for (let row = 0; row < 4; row++) {
+  for (let col = 0; col < 4; col++) {
+    if (row > 0 && row < 3 && col > 0 && col < 3) continue;
+    const x = (col - 1.5) * 1.28, z = (row - 1.5) * 1.28;
+    for (const side of [-1, 1]) {
+      const group = new THREE.Group();
+      scene.add(group);
+      group.scale.set(0.84, 1, 0.84);
+      const fracture = pierShell(side, group);
+      pieces.push({ group, fracture, x, y: 0.69, z, delay: 9 + 0.13 * (3 - col),
+        dx: side * 0.54 + x * 0.18, dz: z * 0.24, turn: -side * Math.PI / 2, span: 0.47 * group.scale.x });
+    }
+  }
+}
+
+function dressedStone(group, level) {
+  // Chamfered bed and cap catch the raking light along the block arrises.
+  const footprint = new THREE.Shape();
+  const a = 0.65, c = 0.06;
+  const corners = [[-a+c,-a],[a-c,-a],[a,-a+c],[a,a-c],[a-c,a],[-a+c,a],[-a,a-c],[-a,-a+c]];
+  corners.forEach(([x,y],i) => i ? footprint.lineTo(x,y) : footprint.moveTo(x,y));
+  footprint.closePath();
+  const stone = new THREE.ExtrudeGeometry(footprint, {
+    depth: 0.87, bevelEnabled: true, bevelSegments: 1, steps: 1, bevelSize: 0.025, bevelThickness: 0.035,
+  }).rotateX(-Math.PI / 2);
+  mesh(stone, tiers[level], 0, -0.435, 0, group);
+  block(1.35, 0.042, 1.35, gold, 0, 0.32, 0, group);
+  if (level === 3) {
+    const cap = new THREE.ConeGeometry(0.94, 0.64, 4).rotateY(Math.PI / 4);
+    mesh(cap, gold, 0, 0.79, 0, group);
+  }
+}
+const upper = [];
+for (let level = 1; level <= 3; level++) {
+  const count = 4 - level;
+  for (let row = 0; row < count; row++) {
+    for (let col = 0; col < count; col++) {
+      const group = new THREE.Group();
+      scene.add(group);
+      dressedStone(group, level);
+      upper.push({ group, level, x: (col - (count - 1) / 2) * 1.37,
+        y: 1.38 + (level - 0.5) * 0.94, z: (row - (count - 1) / 2) * 1.37 });
+    }
+  }
+}
+// Separate landing sectors keep the fallen courses individually readable.
+upper.sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x) || a.level - b.level);
+upper.forEach((piece, i) => {
+  const angle = -Math.PI + i * TAU / upper.length;
+  const radius = piece.level === 3 ? 0.55 : 4.24 + 0.6 * Math.sin(i * 2.53);
+  const yaw = 0.47 * Math.sin(i * 1.71);
+  pieces.push({ ...piece, yaw, dx: radius * Math.cos(angle) - piece.x, dz: radius * Math.sin(angle) - piece.z,
+    turn: Math.sign(Math.cos(angle) || 1) * Math.PI / 2, span: 0.675,
+    delay: 9.49 + piece.level * 0.27 + 0.1 * (i % 3) });
+});
+
+function compose(t) {
+  for (const p of pieces) {
+    const age = Math.max(0, t - p.delay);
+    const flight = Math.sqrt(2 * p.y / 8.6);
+    const u = Math.min(1, age / (flight + 0.72));
+    const travel = 1 - (1 - u) ** 2;
+    const rotation = p.turn * smoothstep(0, flight + 0.32, age);
+    const contact = (p.fracture ? 0.69 : 0.47) * Math.abs(Math.cos(rotation)) +
+      p.span * Math.abs(Math.sin(rotation));
+    // A half-pier pivots toward its broad outer wall, around its original crack.
+    const impactAge = Math.max(0, age - flight);
+    const rebound = 0.15 * Math.abs(Math.sin(impactAge * 10)) * Math.exp(-4.5 * impactAge);
+    const y = Math.max(contact, p.y - 4.3 * age ** 2) + rebound;
+    p.group.position.set(p.x + p.dx * travel, y, p.z + p.dz * travel);
+    p.group.rotation.set(0, (p.yaw || 0) * travel, rotation, "YXZ");
+    if (p.fracture) p.fracture.visible = t >= 9 && age < 0.78;
+  }
+  const collapse = smoothstep(9, 11.9, t);
+  const distance = st.isPortrait ? 24.6 + 7.4 * collapse : 14.0 - 0.28 * collapse;
+  const yaw = 0.50 + 0.19 * Math.sin(t * 0.13);
+  const aimY = 1.63 - 1.31 * collapse;
+  camera.fov = st.isPortrait ? 42 : 37;
+  camera.position.set(distance * Math.sin(yaw), aimY + distance * (0.34 + 0.17 * collapse), distance * Math.cos(yaw));
+  camera.lookAt(0, aimY, 0);
+  camera.updateProjectionMatrix();
+}
+
+st.start(rt => {
+  const t = toDemo(rt);
+  compose(t);
+  world.renderToStage(st, { bgTop: "#B45309", bgBottom: "#FDE68A" });
+  const beat = beats.find(b => rt >= b[0] && rt < b[1]) || beats[beats.length - 1];
+  const [, , text, subtext, captionText, red] = beat;
+  const x = st.safe.left + 8, y = st.safe.top + 60;
+  const hs = st.isPortrait ? 104 : 88;
+  st.drawText(text, x, y, { size: hs, maxWidth: st.safe.w - 16, weight: 800, baseline: "middle",
+    family: "Georgia, 'Times New Roman', serif", color: red ? "#B91C1C" : "#14161C",
+    strokeColor: "rgba(255,250,240,0.96)", strokeWidth: 12, role: "headline" });
+  if (subtext) st.drawText(subtext, x, y + hs * 0.62 + 34, { size: st.isPortrait ? 52 : 38, weight: 700,
+    maxWidth: st.safe.w - 16, baseline: "middle", color: "#303237", strokeColor: "rgba(255,250,240,0.96)", strokeWidth: 8 });
+  // Large reading caption: the text carries the story since there is no voiceover.
+  const ctx = st.ctx, cs = st.isPortrait ? 52 : 40, cw = st.safe.w - 40;
+  ctx.save();
+  ctx.font = `700 ${cs}px Inter, -apple-system, sans-serif`;
+  const words = captionText.split(" "), lines = [""];
+  for (const w of words) { const tryL = lines[lines.length-1] ? lines[lines.length-1] + " " + w : w;
+    if (ctx.measureText(tryL).width > cw - 60 && lines[lines.length-1]) lines.push(w); else lines[lines.length-1] = tryL; }
+  ctx.restore();
+  const lh = cs * 1.25, bh = lines.length * lh + 48, by = st.H * (st.isPortrait ? 0.74 : 0.78);
+  ctx.save();
+  ctx.fillStyle = "rgba(20,22,28,0.88)";
+  ctx.beginPath(); ctx.roundRect(st.W / 2 - cw / 2, by - bh / 2, cw, bh, 22); ctx.fill();
+  ctx.fillStyle = red ? "#EF4444" : "#E5A823"; ctx.fillRect(st.W / 2 - cw / 2, by - bh / 2, 10, bh);
+  ctx.restore();
+  lines.forEach((ln, i) => st.drawText(ln, st.W / 2, by - (lines.length - 1) * lh / 2 + i * lh, {
+    size: cs, weight: 700, align: "center", baseline: "middle", color: "#FFF8EC", maxWidth: cw - 60 }));
+});
+</script>
+</body>
+</html>

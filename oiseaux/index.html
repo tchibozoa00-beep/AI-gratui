@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Envol</title>
+  </head>
+  <body>
+    <script type="module">
+      import { ExplainerStage } from "/core/runtime/stage.js";
+      import { TAU, clamp, lerp, smoothstep, createRng, noise2D } from "/core/runtime/motion.js";
+
+      // A flock crossing a sky from dawn to golden hour. Everything is a pure function of t.
+      const DUR = 20;
+      const st = new ExplainerStage({
+        id: "envol-oiseaux", title: "Envol", duration: DUR, fps: 30, bg: "#0E1B33",
+        events: [
+          { t: 0.6, sfx: "whoosh", gain: 0.35 }, { t: 6.2, sfx: "whoosh", gain: 0.45 },
+          { t: 12.0, sfx: "whoosh", gain: 0.55 }, { t: 13.6, sfx: "whoosh", gain: 0.4 },
+          { t: 17.2, sfx: "chime", gain: 0.35 },
+        ],
+      });
+      st.meta.bgm = "minimal_pad";
+      st.wrapper.style.background = st.meta.bg;
+      const { ctx } = st;
+
+      const rng = createRng("envol");
+      const N = 140;
+      const birds = Array.from({ length: N }, (_, i) => ({
+        a: rng() * TAU, r: Math.sqrt(rng()), z: 0.55 + rng() * 0.9,
+        phase: rng() * TAU, freq: 7 + rng() * 3, seed: i * 1.37,
+      }));
+      const stars = Array.from({ length: 160 }, () => [rng(), rng() * 0.55, rng()]);
+      const clouds = Array.from({ length: 9 }, (_, i) => ({ x: rng(), y: 0.12 + rng() * 0.45, s: 0.6 + rng() * 0.9, d: 0.2 + rng() * 0.8 }));
+
+      const mix = (c1, c2, u) => {
+        const p = (c) => c[0] === "#" ? [1, 3, 5].map((k) => parseInt(c.slice(k, k + 2), 16)) : c.slice(4, -1).split(",").map(Number);
+        const [a, b] = [p(c1), p(c2)];
+        return `rgb(${a.map((v, k) => Math.round(lerp(v, b[k], u))).join(",")})`;
+      };
+
+      // ---- sky, sun, stars ----
+      function sky(t) {
+        const { W, H } = st;
+        const day = smoothstep(0, 14, t), gold = smoothstep(10, 19, t);
+        const g = ctx.createLinearGradient(0, 0, 0, H);
+        g.addColorStop(0, mix(mix("#0E1B33", "#3B6FB0", day), "#5A4E8C", gold * 0.6));
+        g.addColorStop(0.45, mix(mix("#3A3466", "#8FB7E3", day), "#F2A365", gold));
+        g.addColorStop(0.72, mix(mix("#C46A5A", "#F6D7A7", day), "#F7C873", gold));
+        g.addColorStop(1, mix("#F1A07A", "#FFE9C2", day));
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+        const starA = 1 - smoothstep(0, 5, t);
+        if (starA > 0) for (const [x, y, v] of stars) {
+          ctx.fillStyle = `rgba(255,255,255,${starA * (0.3 + 0.6 * v) * (0.7 + 0.3 * Math.sin(t * 3 + v * 20))})`;
+          ctx.fillRect(x * W, y * H, 2 + v * 2, 2 + v * 2);
+        }
+        // sun rising
+        const sy = lerp(H * 0.78, H * 0.5, smoothstep(0, 16, t)), sx = W * 0.62;
+        const halo = ctx.createRadialGradient(sx, sy, 10, sx, sy, W * 0.9);
+        halo.addColorStop(0, "rgba(255,236,190,0.95)");
+        halo.addColorStop(0.08, "rgba(255,214,150,0.55)");
+        halo.addColorStop(0.35, "rgba(255,190,120,0.12)");
+        halo.addColorStop(1, "rgba(255,190,120,0)");
+        ctx.fillStyle = halo;
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#FFF4DC";
+        ctx.beginPath(); ctx.arc(sx, sy, W * 0.07, 0, TAU); ctx.fill();
+        return { sx, sy };
+      }
+
+      function cloudLayer(t, cam) {
+        const { W, H } = st;
+        for (const c of clouds) {
+          const x = ((c.x - t * 0.006 * (0.5 + c.d) - cam * c.d * 0.25) % 1.4 + 1.4) % 1.4 - 0.2;
+          const y = c.y * H;
+          ctx.fillStyle = `rgba(255,${Math.round(lerp(220, 236, c.d))},${Math.round(lerp(220, 210, smoothstep(10, 19, t)))},${0.18 + 0.22 * c.d})`;
+          for (let k = 0; k < 5; k++) {
+            ctx.beginPath();
+            ctx.ellipse(x * W + (k - 2) * 70 * c.s, y + Math.sin(k * 1.7) * 14 * c.s, 110 * c.s, 34 * c.s, 0, 0, TAU);
+            ctx.fill();
+          }
+        }
+      }
+
+      function ridge(t, cam, base, amp, color, speed, seed) {
+        const { W, H } = st;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(0, H);
+        for (let x = 0; x <= W; x += 12) {
+          const u = x / W + cam * speed;
+          const y = H * base - amp * H * (0.5 + 0.5 * noise2D(u * 3, 0, seed)) - amp * H * 0.35 * Math.abs(noise2D(u * 9, 1, seed + 2));
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(W, H);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function sea(t, cam, sun) {
+        const { W, H } = st;
+        const top = H * 0.86;
+        const g = ctx.createLinearGradient(0, top, 0, H);
+        g.addColorStop(0, mix("#2B3A5E", "#E8A26A", smoothstep(4, 18, t)));
+        g.addColorStop(1, "#1B2440");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, top, W, H - top);
+        for (let k = 0; k < 40; k++) {
+          const y = top + 6 + k * 7;
+          const w = (60 - k) * 4 * (0.6 + 0.4 * noise2D(k, t * 0.8 + cam, 7));
+          ctx.fillStyle = `rgba(255,230,180,${0.35 * (1 - k / 40)})`;
+          ctx.fillRect(sun.sx - w / 2 + noise2D(k, t, 3) * 30, y, w, 2);
+        }
+      }
+
+      // ---- realistic bird, seen from below, nose along -y ----
+      // phase: wingbeat phase; amp: 0 (glide) … 1 (full flap). Wing = arm + hand, hand folds on the upstroke.
+      function wingPts(side, phase, amp, span) {
+        const lift = Math.sin(phase) * amp;                  // +1 top of stroke, -1 bottom
+        const up = Math.max(0, -Math.cos(phase)) * amp;      // upstroke share -> fold the hand
+        const proj = 0.35 + 0.65 * Math.cos(lift * 0.95);    // foreshortening of a raised/lowered wing
+        const sweep = 0.18 + 0.55 * up;                      // hand swept back while folding
+        const arm = 11 * span * proj, hand = 15 * span * proj * (1 - 0.35 * up);
+        const s = side;
+        const sh = [s * 2.2, -3], elbow = [s * (2.2 + arm), -4 + arm * 0.08];
+        const tip = [elbow[0] + s * hand * Math.cos(sweep), elbow[1] + hand * Math.sin(sweep) + 2];
+        const wristBack = [elbow[0] - s * 1.5, elbow[1] + 6.5 * (1 - 0.3 * up)];
+        const shBack = [s * 2.2, 4];
+        return { sh, elbow, tip, wristBack, shBack, proj };
+      }
+      function drawWing(w, s, color, fingers) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(...w.sh);
+        ctx.quadraticCurveTo(w.sh[0] + s * 4, w.sh[1] - 2.5, w.elbow[0], w.elbow[1]);
+        ctx.quadraticCurveTo((w.elbow[0] + w.tip[0]) / 2, (w.elbow[1] + w.tip[1]) / 2 - 1.5, w.tip[0], w.tip[1]);
+        ctx.quadraticCurveTo((w.tip[0] + w.wristBack[0]) / 2 + s * 1, (w.tip[1] + w.wristBack[1]) / 2 + 2, w.wristBack[0], w.wristBack[1]);
+        ctx.quadraticCurveTo((w.wristBack[0] + w.shBack[0]) / 2, w.shBack[1] + 3, w.shBack[0], w.shBack[1]);
+        ctx.closePath();
+        ctx.fill();
+        if (fingers) {
+          // separated primary feathers at the wingtip
+          for (let k = 0; k < 5; k++) {
+            const u = k / 4;
+            const bx = lerp(w.tip[0], w.wristBack[0], 0.15 + u * 0.35), by = lerp(w.tip[1], w.wristBack[1], 0.15 + u * 0.35);
+            ctx.beginPath();
+            ctx.ellipse(bx + s * 2.2, by + 0.6, 3.2 * w.proj, 0.75, Math.atan2(w.tip[1] - w.elbow[1], w.tip[0] - w.elbow[0]) + s * u * 0.35, 0, TAU);
+            ctx.fill();
+          }
+        }
+      }
+      function bird(x, y, s, heading, phase, amp, color, opts = {}) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(heading + Math.PI / 2);                   // local -y = direction of travel
+        ctx.scale(s, s);
+        const bob = Math.sin(phase + Math.PI) * amp * 1.2;   // body rises on the downstroke
+        ctx.translate(0, bob * 0.3);
+        if (opts.blur) {
+          // faint previous wing position = motion blur
+          ctx.globalAlpha *= 0.28;
+          for (const side of [-1, 1]) drawWing(wingPts(side, phase - 0.55, amp, opts.span || 1), side, color, false);
+          ctx.globalAlpha /= 0.28;
+        }
+        for (const side of [-1, 1]) drawWing(wingPts(side, phase, amp, opts.span || 1), side, color, opts.fingers);
+        // body, head, forked tail
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.ellipse(0, 0.5, 2.6, 8, 0, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(0, -8.2, 2.1, 2.6, 0, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(-0.6, -10.6); ctx.lineTo(0, -12.6); ctx.lineTo(0.6, -10.6); ctx.fill();
+        const fork = opts.fork ?? 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-1.8, 6.5); ctx.lineTo(-3.6 - fork * 0.4, 13.5); ctx.lineTo(0, 11.5 - fork);
+        ctx.lineTo(3.6 + fork * 0.4, 13.5); ctx.lineTo(1.8, 6.5); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+
+      // Hero seagull close to the lens: lit belly, grey wings, black tips, separated primaries.
+      function gull(x, y, s, heading, phase, amp) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(heading + Math.PI / 2);
+        ctx.scale(s, s);
+        for (const side of [-1, 1]) {
+          const w = wingPts(side, phase, amp, 1.15);
+          const g = ctx.createLinearGradient(w.sh[0], 0, w.tip[0], 0);
+          g.addColorStop(0, "#8D93A0"); g.addColorStop(0.62, "#B9BDC6"); g.addColorStop(0.8, "#2A2B33"); g.addColorStop(1, "#16171C");
+          drawWing(w, side, g, true);
+          // trailing-edge highlight from the low sun
+        }
+        const belly = ctx.createLinearGradient(-3, 0, 3, 0);
+        belly.addColorStop(0, "#C9C6C2"); belly.addColorStop(0.5, "#FFF3E2"); belly.addColorStop(1, "#BDB9B6");
+        ctx.fillStyle = belly;
+        ctx.beginPath(); ctx.ellipse(0, 0.5, 3.2, 9, 0, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(0, -8.8, 2.5, 3, 0, 0, TAU); ctx.fill();
+        ctx.fillStyle = "#E8B23A";
+        ctx.beginPath(); ctx.moveTo(-0.8, -11.4); ctx.lineTo(0, -14.2); ctx.lineTo(0.8, -11.4); ctx.fill();
+        ctx.fillStyle = "#E9E4DE";
+        ctx.beginPath(); ctx.moveTo(-2.4, 7); ctx.quadraticCurveTo(0, 15, 2.4, 7); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = "rgba(230,160,90,0.8)";                 // tucked feet
+        ctx.beginPath(); ctx.ellipse(-1, 8.6, 0.6, 1.6, 0, 0, TAU); ctx.ellipse(1, 8.6, 0.6, 1.6, 0, 0, TAU); ctx.fill();
+        ctx.restore();
+      }
+
+      // Flock centre path across the frame, then a murmuration swirl, then away into the sun.
+      function flockCenter(t, sun) {
+        const { W, H } = st;
+        if (t < 6) return [lerp(-W * 0.3, W * 0.45, Easing(t / 6)), lerp(H * 0.42, H * 0.36, t / 6)];
+        if (t < 12) {
+          const u = (t - 6) / 6;
+          return [W * 0.45 + Math.sin(u * TAU) * W * 0.12, H * 0.36 + Math.sin(u * TAU * 2) * H * 0.05];
+        }
+        const u = smoothstep(12, 20, t);
+        return [lerp(W * 0.45, sun.sx, u), lerp(H * 0.36, sun.sy - H * 0.02, u)];
+      }
+      function Easing(u) { u = clamp(u); return 1 - (1 - u) ** 3; }
+
+      function birdPos(b, t, sun) {
+        const { W } = st;
+        const [cx, cy] = flockCenter(t, sun);
+        const spread = W * (0.22 + 0.1 * Math.sin(t * 0.7)) * lerp(1, 0.35, smoothstep(14, 20, t));
+        const swirl = smoothstep(5, 7, t) * (1 - smoothstep(11.5, 13, t));
+        const a = b.a + swirl * t * 0.9 * (1.2 - b.r) + noise2D(b.seed, t * 0.25, 4) * 0.8;
+        const r = b.r * spread * (0.8 + 0.4 * noise2D(b.seed, t * 0.4, 9));
+        return [cx + Math.cos(a) * r * 1.4, cy + Math.sin(a) * r * 0.6 + noise2D(t * 0.5, b.seed, 2) * 18];
+      }
+
+      function flock(t, sun) {
+        const list = birds.map((b) => {
+          const [x, y] = birdPos(b, t, sun);
+          const [x2, y2] = birdPos(b, t + 0.06, sun);
+          const depth = b.z * lerp(1, 0.45, smoothstep(14, 20, t));
+          return { b, x, y, depth, heading: Math.atan2(y2 - y, x2 - x), climb: (y - y2) };
+        }).sort((p, q) => p.depth - q.depth);
+        const hazeCol = [200, 170, 160];
+        for (const { b, x, y, depth, heading, climb } of list) {
+          // flap-and-glide like starlings: bursts of beats, then glides; climbing birds beat harder
+          const burst = smoothstep(-0.15, 0.25, noise2D(b.seed, t * 0.55, 13)) * 0.85 + 0.15;
+          const amp = clamp(burst + climb * 0.02, 0.12, 1);
+          const phase = t * b.freq * TAU / 2.2 + b.phase;
+          const haze = clamp((1.45 - depth) * 0.55);       // far birds pick up the sky haze
+          const c = [18, 18, 28].map((v, k) => Math.round(lerp(v, hazeCol[k], haze)));
+          bird(x, y, depth * 0.62, heading, phase, amp, `rgba(${c.join(",")},0.96)`, { blur: depth > 0.9, fork: 1 + b.r });
+        }
+      }
+
+      // Foreground hero gull that sweeps past the lens at ~11.6–15.2 s.
+      function heroBird(t) {
+        const { W, H } = st;
+        const u = (t - 11.6) / 3.6;
+        if (u < 0 || u > 1) return;
+        const pos = (v) => [lerp(-W * 0.4, W * 1.4, v), H * 0.55 - Math.sin(v * Math.PI) * H * 0.18];
+        const [x, y] = pos(u), [x2, y2] = pos(u + 0.01);
+        const amp = 0.55 + 0.45 * smoothstep(0.55, 0.8, u);   // glides in, then beats away
+        gull(x, y, 5.2 * (0.8 + 0.4 * Math.sin(u * Math.PI)), Math.atan2(y2 - y, x2 - x), t * 2.6 * TAU / 2, amp);
+      }
+
+      st.start((t) => {
+        const { W, H } = st;
+        const cam = t * 0.02 + smoothstep(12, 20, t) * 0.08;
+        const sun = sky(t);
+        cloudLayer(t, cam);
+        ridge(t, cam, 0.8, 0.16, mix("#3A3F6E", "#B07A82", smoothstep(6, 18, t)), 0.35, 11);
+        ridge(t, cam, 0.86, 0.12, mix("#252A4F", "#7A5468", smoothstep(6, 18, t)), 0.6, 23);
+        sea(t, cam, sun);
+        st.useCamera({ zoom: 1 + 0.06 * smoothstep(6, 12, t) - 0.04 * smoothstep(13, 20, t), x: 0, y: 0, t }, () => flock(t, sun));
+        heroBird(t);
+        // soft vignette + fade in/out
+        const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.25, W / 2, H / 2, H * 0.75);
+        v.addColorStop(0, "rgba(0,0,0,0)");
+        v.addColorStop(1, "rgba(10,10,25,0.45)");
+        ctx.fillStyle = v;
+        ctx.fillRect(0, 0, W, H);
+        const fade = Math.max(1 - smoothstep(0, 1, t), smoothstep(DUR - 1, DUR, t));
+        if (fade > 0) { ctx.fillStyle = `rgba(8,10,22,${fade})`; ctx.fillRect(0, 0, W, H); }
+      });
+    </script>
+  </body>
+</html>
