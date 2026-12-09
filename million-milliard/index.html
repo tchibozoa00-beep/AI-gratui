@@ -162,9 +162,9 @@ function monolithFace(x, z, width, height, denomination) {
   inscription.position.set(x, unitBase + height - width * 0.28, front + 0.04);
   scene.add(inscription);
 }
-monolithFace(cubeX, 1, 1, 1, "$1M");
-monolithFace(blockX, 0, 2, 2.5, "$10M");
-monolithFace(midX, -0.6, midWidth, 10, "$100M");
+monolithFace(cubeX, 1, 1, 1, "1 M€");
+monolithFace(blockX, 0, 2, 2.5, "10 M€");
+monolithFace(midX, -0.6, midWidth, 10, "100 M€");
 // A struck sun mark distinguishes the bullion from the ceramic cladding.
 const die = PhysicalMaterials.brushedMetal("#9c7136",0.70,0.40);
 const seal = mesh(new THREE.CylinderGeometry(0.087,0.087,0.007,32),die,cubeX,0.42,1.540);
@@ -357,6 +357,13 @@ function slide(ctx, w, h, t) {
     ctx.strokeStyle = "#DC2626"; ctx.lineWidth = 5; ctx.stroke();
   }
 }
+function hook(rt) {
+  const a = 1 - smoothstep(4.2, 4.6, rt);
+  const cx = st.W / 2, y = st.H * (st.isPortrait ? 0.74 : 0.7);
+  st.drawText("1 MILLION", cx, y - 150, { size: st.isPortrait ? 120 : 110, weight: 900, align: "center", baseline: "middle", color: "#0F172A", alpha: a, maxWidth: st.safe.w });
+  st.drawText("vs", cx, y - 40, { size: 64, weight: 700, align: "center", baseline: "middle", color: "#DC2626", alpha: a });
+  st.drawText("1 MILLIARD", cx, y + 70, { size: st.isPortrait ? 120 : 110, weight: 900, align: "center", baseline: "middle", color: "#DC2626", alpha: a, maxWidth: st.safe.w });
+}
 function headline(t) {
   if (t < 7.5) return ["1 million €", ""];
   if (t < 9.5) return ["10 millions €", ""];
@@ -369,26 +376,27 @@ function headline(t) {
 }
 st.start(rt => {
   const t = toDemo(rt);
-  if (t < 1.4) { slide(st.ctx, st.W, st.H, t); return; }
+  if (t < 1.4) { slide(st.ctx, st.W, st.H, t); hook(rt); return; }
   stageCamera(t);
   cloudBanks.forEach(({ bank, x }, i) => { bank.position.x = x + Math.sin(rt * 0.07 + i) * 0.85; });
   world.renderToStage(st, { bgTop: "#588fbe", bgBottom: "#DCEAF7" });
   if (t < 1.88) {
     drawPaperTearOverlay(st.ctx, st.W, st.H, (t - 1.4) / 0.48, (ctx, w, h) => slide(ctx, w, h, t));
+    hook(rt);
     return;
   }
   const cue = captions.find(c => rt >= c.start && rt < c.end);
   if (cue) drawPhysicalCaption(st, cue.text, world.preset);
   const [text, sub] = headline(rt);
   const big = rt >= 12.6;
-  drawMonumentType(st, {
-    text, subtext: sub,
-    x: st.safe.left + 8, y: st.safe.top + 12,
-    size: big ? (st.isPortrait ? 112 : 140) : (st.isPortrait ? 84 : 92),
-    subSize: st.isPortrait ? 60 : 70, serif: true,
-    maxWidth: st.safe.w * (st.isPortrait ? 0.98 : 0.59),
-    color: rt >= 21.5 && rt < 27.4 ? "#B91C1C" : "#0F172A", subColor: "#0F172A", alpha: 1
-  });
+  const red = rt >= 21.5 && rt < 27.4;
+  const x = st.safe.left + 8, y = st.safe.top + 70;
+  const size = big ? (st.isPortrait ? 112 : 140) : (st.isPortrait ? 96 : 100);
+  st.drawText(text, x, y, { size, maxWidth: st.safe.w * (st.isPortrait ? 0.98 : 0.59), weight: 800,
+    family: "Georgia, 'Times New Roman', serif", color: red ? "#B91C1C" : "#0F172A",
+    strokeColor: "rgba(255,255,255,0.95)", strokeWidth: 10, baseline: "middle", role: "headline" });
+  if (sub) st.drawText(sub, x, y + size * 0.62 + 34, { size: st.isPortrait ? 58 : 66, weight: 700,
+    maxWidth: st.safe.w * 0.98, color: "#0F172A", strokeColor: "rgba(255,255,255,0.95)", strokeWidth: 8, baseline: "middle" });
 });
 </script>
 </body>
