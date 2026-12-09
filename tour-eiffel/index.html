@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>L'homme qui a vendu la Tour Eiffel</title>
+  <script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from "three";
+import { ExplainerStage } from "/core/runtime/stage.js";
+import { clamp, lerp, smoothstep, createRng } from "/core/runtime/motion.js";
+import { createPhysicalWorld, drawMonumentType } from "/core/runtime/physical-world.js";
+
+const DUR = 48.6, TAU = Math.PI * 2;
+// shot boundaries (film time = voice time + 0.5 s)
+const S = [0, 7.55, 9.6, 12.65, 15.45, 19.45, 22.6, 24.2, 27.6, 29.25, 30.95, 34.05, 38.0, 40.4, 42.15, DUR];
+const st = new ExplainerStage({
+  id: "tour-eiffel-lustig", title: document.title, duration: DUR, bg: "#2A2118",
+  events: [
+    { t: 0.2, sfx: "riser", gain: 0.4 }, { t: 3.9, sfx: "paper_flip" },
+    ...S.slice(1, -1).map((t) => ({ t, sfx: "whoosh", gain: 0.28 })),
+    { t: 19.4, sfx: "chime", gain: 0.5 }, { t: 23.1, sfx: "stamp" },
+    { t: 28.2, sfx: "data_tick" }, { t: 28.5, sfx: "data_tick" }, { t: 28.8, sfx: "data_tick" },
+    { t: 39.6, sfx: "radar_ping" }, { t: 44.1, sfx: "pop" }, { t: 44.9, sfx: "pop" }, { t: 45.7, sfx: "pop" },
+    { t: 46.5, sfx: "impact" }
+  ]
+});
+st.meta.bgm = "docu_drone";
+Object.defineProperties(st, { width: { get: () => st.W }, height: { get: () => st.H } });
+st.minimalHud = true;
+
+const world = createPhysicalWorld("gallery-daylight", { fov: 34, fogDensity: 0.006, floorColor: "#B8A58A", exposure: 1.0 });
+const { scene, camera, sun } = world;
+scene.add(sun.target);
+sun.shadow.bias = -0.0002;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 12, bottom: -6, near: 0.5, far: 40 });
+sun.shadow.camera.updateProjectionMatrix();
+
+// ---------- helpers ----------
+const M = (color, rough = 0.6, extra = {}) => new THREE.MeshPhysicalMaterial({ color, roughness: rough, ...extra });
+const E = (color, i = 1.5) => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: i });
+const shd = (m) => { m.castShadow = true; m.receiveShadow = true; return m; };
+const box = (w, h, d, mat, x = 0, y = 0, z = 0, parent = scene) => { const m = shd(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)); m.position.set(x, y, z); parent.add(m); return m; };
+const cyl = (r1, r2, h, mat, x = 0, y = 0, z = 0, parent = scene, seg = 24) => { const m = shd(new THREE.Mesh(new THREE.CylinderGeometry(r1, r2, h, seg), mat)); m.position.set(x, y, z); parent.add(m); return m; };
+const ball = (r, mat, x = 0, y = 0, z = 0, parent) => { const m = shd(new THREE.Mesh(new THREE.SphereGeometry(r, 36, 24), mat)); m.position.set(x, y, z); if (parent) parent.add(m); return m; };
+const cap = (r, len, mat, y) => { const m = shd(new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 8, 18), mat)); m.position.y = y; return m; };
+const G = (parent, x = 0, y = 0, z = 0) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g; };
+const up = new THREE.Vector3(0, 1, 0);
+function beam(a, b, th, mat, parent) {
+  const d = new THREE.Vector3().subVectors(b, a), len = d.length();
+  const m = shd(new THREE.Mesh(new THREE.BoxGeometry(th, len, th), mat));
+  m.position.copy(a).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(up, d.normalize()); parent.add(m); return m;
+}
+function canvasTex(w, h, draw) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h; draw(c.getContext("2d"), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
+
+// ---------- human rig ----------
+const SKIN = ["#E0B08E", "#C98D66", "#D9A27C", "#B9805C"];
+function makeHuman(o) {
+  const skin = M(o.skin || SKIN[0], 0.5, { sheen: 0.4, sheenColor: new THREE.Color("#F2B99A") });
+  const jacket = M(o.jacket, 0.75, { sheen: 0.5, sheenColor: new THREE.Color(o.jacket) });
+  const pants = M(o.pants || o.jacket, 0.75);
+  const shoeM = M(o.shoes || "#1E1A18", 0.35, { clearcoat: 0.6 });
+  const hairM = M(o.hair || "#2A1A12", 0.6);
+  const shirt = M(o.shirt || "#F2EEE6", 0.6);
+  const dark = M("#1A1210", 0.4);
+  const root = G(scene);
+  const pelvis = G(root, 0, 0.89, 0);
+  const hb = ball(0.16, pants, 0, 0.03, 0, pelvis); hb.scale.set(1.3, 0.85, 0.95);
+  const legs = [];
+  for (const s of [-1, 1]) {
+    const hip = G(pelvis, 0.1 * s, 0, 0);
+    hip.add(cap(0.088, 0.24, pants, -0.19));
+    const knee = G(hip, 0, -0.4, 0); knee.add(ball(0.076, pants)); knee.add(cap(0.07, 0.26, pants, -0.19));
+    const ankle = G(knee, 0, -0.4, 0);
+    const shoe = shd(new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.13, 8, 16), shoeM));
+    shoe.rotation.x = Math.PI / 2; shoe.scale.x = 1.1; shoe.position.set(0, -0.04, 0.05); ankle.add(shoe);
+    legs.push({ hip, knee, ankle });
+  }
+  const spine = G(pelvis, 0, 0.05, 0);
+  const torso = cap(0.17, 0.3, jacket, 0.26); torso.scale.set(1.28, 1, 0.82); spine.add(torso);
+  if (o.tie !== false) {
+    const sh = box(0.1, 0.2, 0.02, shirt, 0, 0.5, 0.135, spine); sh.rotation.x = -0.25;
+    const tie = box(0.04, 0.2, 0.02, M(o.tie || "#7A1E1E", 0.5), 0, 0.47, 0.15, spine); tie.rotation.x = -0.25;
+  }
+  for (const s of [-1, 1]) { const b = ball(0.012, M("#C9B27A", 0.3, { metalness: 0.8 }), 0, 0.2 + 0.11 * (s + 1), 0.15, spine); }
+  const chest = G(spine, 0, 0.47, 0);
+  const neck = cyl(0.048, 0.055, 0.12, skin, 0, 0.12, 0, chest);
+  const collar = cyl(0.07, 0.085, 0.05, shirt, 0, 0.08, 0, chest);
+  const head = G(chest, 0, 0.29, 0);
+  const skull = ball(0.155, skin, 0, 0, 0, head); skull.scale.set(0.93, 1.08, 1);
+  const jaw = ball(0.11, skin, 0, -0.07, 0.03, head); jaw.scale.set(1, 0.85, 1);
+  for (const s of [-1, 1]) { const ear = ball(0.035, skin, 0.145 * s, 0, -0.01, head); ear.scale.set(0.5, 1, 0.8); }
+  const hairCap = shd(new THREE.Mesh(new THREE.SphereGeometry(0.166, 36, 20, 0, TAU, 0, Math.PI * 0.5), hairM));
+  hairCap.scale.set(0.98, 1.08, 1.05); hairCap.rotation.x = -0.4; hairCap.position.set(0, 0.02, -0.015); head.add(hairCap);
+  const eyes = [];
+  for (const s of [-1, 1]) {
+    const e = G(head, 0.052 * s, 0.015, 0.128);
+    const w = ball(0.028, M("#FFFFFF", 0.1, { clearcoat: 1 }), 0, 0, 0, e); w.scale.z = 0.7;
+    const ir = ball(0.016, M("#2B1A10", 0.15, { clearcoat: 1 }), 0, 0, 0.017, e); ir.scale.z = 0.5;
+    const lid = new THREE.Mesh(new THREE.SphereGeometry(0.03, 20, 10, 0, TAU, 0, Math.PI / 2), skin); lid.scale.z = 0.75; e.add(lid);
+    const brow = box(0.05, 0.011, 0.012, dark, 0.052 * s, 0.062, 0.14, head); brow.rotation.z = -0.12 * s;
+    eyes.push({ ir, lid, brow, s });
+  }
+  const nose = ball(0.022, skin, 0, -0.025, 0.155, head); nose.scale.set(1, 1.25, 1);
+  const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.006, 8, 20, Math.PI), M("#8E4A3E", 0.5));
+  mouth.rotation.z = Math.PI; mouth.position.set(0, -0.07, 0.14); head.add(mouth);
+  if (o.moustache) {
+    for (const s of [-1, 1]) { const m = ball(0.03, hairM, 0.028 * s, -0.052, 0.15, head); m.scale.set(1.3, 0.45, 0.5); m.rotation.z = 0.35 * s; }
+  }
+  let hat = null;
+  if (o.hat === "fedora") {
+    hat = G(head, 0, 0.1, -0.01);
+    cyl(0.25, 0.25, 0.015, M(o.hatColor || "#241E1A", 0.6), 0, 0, 0, hat, 40);
+    const crown = cyl(0.13, 0.155, 0.17, M(o.hatColor || "#241E1A", 0.6), 0, 0.085, 0, hat, 40);
+    cyl(0.157, 0.157, 0.04, M("#5A1E1E", 0.5), 0, 0.03, 0, hat, 40);
+    hat.rotation.x = -0.12;
+  } else if (o.hat === "cap") {
+    hat = G(head, 0, 0.11, 0);
+    const c = ball(0.165, M(o.hatColor || "#4A4038", 0.8), 0, 0, 0, hat); c.scale.set(1.05, 0.45, 1.1);
+    box(0.24, 0.015, 0.12, M(o.hatColor || "#4A4038", 0.8), 0, -0.02, 0.15, hat);
+  } else if (o.hat === "kepi") {
+    hat = G(head, 0, 0.12, 0);
+    cyl(0.15, 0.16, 0.16, M("#1B2A4A", 0.6), 0, 0.06, 0, hat, 32);
+    cyl(0.152, 0.152, 0.03, M("#C9A24A", 0.3, { metalness: 0.8 }), 0, 0.0, 0, hat, 32);
+    box(0.2, 0.015, 0.1, M("#111", 0.3), 0, -0.02, 0.15, hat);
+  }
+  const arms = [];
+  for (const s of [-1, 1]) {
+    const shoulder = G(chest, 0.235 * s, 0.03, 0);
+    shoulder.add(ball(0.072, jacket));
+    shoulder.add(cap(0.064, 0.17, jacket, -0.14));
+    const elbow = G(shoulder, 0, -0.29, 0); elbow.add(ball(0.058, jacket)); elbow.add(cap(0.055, 0.16, jacket, -0.12));
+    cyl(0.05, 0.05, 0.03, shirt, 0, -0.24, 0, elbow);
+    const wrist = G(elbow, 0, -0.26, 0);
+    const palm = ball(0.046, skin, 0, -0.045, 0, wrist); palm.scale.set(0.75, 1.15, 0.5);
+    arms.push({ shoulder, elbow, wrist, s });
+  }
+  return { root, pelvis, spine, chest, head, legs, arms, eyes, mouth, hat };
+}
+// pose: { x, z, ry, walk, phase, armL/armR {x,z,ex}, head {x,y,z}, bow, crouch, blink, smile, scale }
+function setPose(h, p) {
+  h.root.position.set(p.x || 0, p.y || 0, p.z || 0);
+  h.root.rotation.y = p.ry || 0;
+  h.root.visible = p.visible !== false;
+  const walk = p.walk || 0, ph = p.phase || 0;
+  const L = [0, 0], K = [0.05, 0.05];
+  const A = [{ x: 0, z: 0.08, ex: -0.15 }, { x: 0, z: -0.08, ex: -0.15 }];
+  for (let i = 0; i < 2; i++) {
+    const q = ph + i * Math.PI;
+    L[i] = -Math.sin(q) * 0.5 * walk; K[i] += Math.max(0, Math.cos(q)) * 0.75 * walk;
+    A[i].x = Math.sin(q) * 0.45 * walk; A[i].ex -= 0.25 * walk; A[i].z = -0.08 * h.arms[i].s;
+  }
+  const crouch = p.crouch || 0;
+  K[0] += crouch; K[1] += crouch; L[0] -= crouch * 0.5; L[1] -= crouch * 0.5;
+  if (p.armR) Object.assign(A[0], p.armR);
+  if (p.armL) Object.assign(A[1], p.armL);
+  h.pelvis.position.y = 0.89 - (1 - Math.abs(Math.cos(ph))) * 0.03 * walk - crouch * 0.12;
+  h.spine.rotation.x = (p.bow || 0) + 0.04 * walk;
+  const hd = p.head || {};
+  h.head.rotation.set(hd.x || 0, hd.y || 0, hd.z || 0);
+  for (let i = 0; i < 2; i++) {
+    h.legs[i].hip.rotation.x = L[i]; h.legs[i].knee.rotation.x = K[i]; h.legs[i].ankle.rotation.x = -(L[i] + K[i]) * 0.6;
+    h.arms[i].shoulder.rotation.set(A[i].x, A[i].y || 0, A[i].z);
+    h.arms[i].elbow.rotation.set(A[i].ex, 0, A[i].ez || 0);
+  }
+  const blink = clamp(p.blink || 0);
+  for (const e of h.eyes) { e.lid.rotation.x = lerp(-Math.PI * 0.75, -Math.PI * 0.02, blink); e.brow.position.y = 0.062 + (p.brow || 0) * 0.012; e.brow.rotation.z = (-0.12 + (p.frown || 0) * 0.35) * e.s; }
+  const sm = p.smile ?? 0.3;
+  h.mouth.scale.set(0.8 + sm * 0.5, sm >= 0 ? 0.5 + sm : 0.5, 1);
+  h.mouth.rotation.z = sm >= 0 ? Math.PI : 0;
+  h.mouth.position.y = sm >= 0 ? -0.07 : -0.088;
+}
+const blinkAt = (t, seed) => { const u = ((t + seed * 1.37) % 3.7); return clamp(1 - Math.abs(u - 0.1) / 0.08); };
+
+// ---------- characters ----------
+const lustig = makeHuman({ jacket: "#2B2C34", pants: "#24252C", skin: SKIN[0], hair: "#1D1612", hat: "fedora", moustache: true, tie: "#7A1E1E" });
+const poisson = makeHuman({ jacket: "#6E5A43", pants: "#4E4234", skin: SKIN[2], hair: "#5A4030", hat: "cap", hatColor: "#5B4A38", moustache: true, tie: "#2E4A3A" });
+const dealerCols = ["#4A4F5A", "#5E4B3C", "#3E4A3C", "#584048", "#4B4335"];
+const dealers = dealerCols.map((c, i) => makeHuman({ jacket: c, skin: SKIN[i % 4], hair: ["#2A1A12", "#6B5A4A", "#1A1A1A", "#8A7A6A", "#3A2A1A"][i], hat: i % 2 ? "cap" : null, hatColor: "#3F3A34", moustache: i % 2 === 0, tie: ["#2F3F6A", "#6A2F2F", "#3F3F3F", "#5A4A2A", "#2A4A4A"][i] }));
+const victim2 = makeHuman({ jacket: "#3E5068", skin: SKIN[3], hair: "#2A2A2A", hat: "fedora", hatColor: "#55483A", tie: "#B08A3A" });
+const police = makeHuman({ jacket: "#1E2C4C", pants: "#1A2440", skin: SKIN[1], hair: "#1A1410", hat: "kepi", moustache: true, tie: false });
+
+// props attached to Lustig
+const paperTex = canvasTex(1024, 768, (c, w, h) => {
+  c.fillStyle = "#EFE6D2"; c.fillRect(0, 0, w, h);
+  c.fillStyle = "#1A1612"; c.textAlign = "center";
+  c.font = "bold 110px Georgia, serif"; c.fillText("LE MATIN", w / 2, 120);
+  c.fillRect(40, 140, w - 80, 6); c.font = "26px Georgia, serif"; c.fillText("PARIS — MAI 1925", w / 2, 180);
+  c.fillRect(40, 195, w - 80, 3);
+  c.font = "bold 72px Georgia, serif"; c.fillText("LA TOUR EIFFEL", w / 2, 290); c.fillText("COÛTE TROP CHER", w / 2, 370);
+  c.font = "italic 34px Georgia, serif"; c.fillText("L'État envisagerait de s'en séparer", w / 2, 425);
+  c.fillStyle = "#8C826F";
+  for (let col = 0; col < 3; col++) for (let r = 0; r < 12; r++) c.fillRect(60 + col * 310, 470 + r * 22, 270 - ((r * 37 + col * 13) % 60), 9);
+});
+const newspaper = shd(new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.46), new THREE.MeshStandardMaterial({ map: paperTex, roughness: 0.9, side: THREE.DoubleSide })));
+newspaper.position.set(0, 0.12, 0.42); lustig.chest.add(newspaper);
+const briefcase = G(lustig.arms[0].wrist, 0, -0.17, 0);
+box(0.38, 0.27, 0.1, M("#5A3A22", 0.45, { clearcoat: 0.5 }), 0, -0.05, 0, briefcase);
+box(0.12, 0.03, 0.03, M("#3A2414", 0.4), 0, 0.1, 0, briefcase);
+
+// ---------- sets ----------
+const STREET = new THREE.Vector3(0, 0, 0), HOTEL = new THREE.Vector3(40, 0, 0), TOWER = new THREE.Vector3(100, 0, 0), STATION = new THREE.Vector3(160, 0, 0);
+// street: Haussmann façades, lamp post, cobbles
+{
+  const facade = M("#D8C7A6", 0.85), roof = M("#4A4A52", 0.6), win = E("#FFD27A", 0.9), shutter = M("#5D6B5A", 0.7);
+  for (let i = -4; i <= 4; i++) {
+    const bx = STREET.x + i * 3.1, hgt = 6.2 + ((i * 7 + 13) % 3) * 0.5;
+    box(3.0, hgt, 1.2, facade, bx, hgt / 2, -4.2);
+    box(3.1, 1.1, 1.3, roof, bx, hgt + 0.5, -4.4).rotation.x = -0.25;
+    for (let f = 0; f < 4; f++) for (let k = -1; k <= 1; k++) {
+      const lit = (i * 3 + f * 5 + k * 7 + 40) % 4 !== 0;
+      box(0.5, 0.85, 0.05, lit ? win : M("#2A2A30", 0.4), bx + k * 0.9, 1.3 + f * 1.45, -3.58);
+      box(0.18, 0.85, 0.04, shutter, bx + k * 0.9 - 0.35, 1.3 + f * 1.45, -3.56);
+      box(0.18, 0.85, 0.04, shutter, bx + k * 0.9 + 0.35, 1.3 + f * 1.45, -3.56);
+    }
+    box(3.0, 0.08, 0.3, M("#2A2A2A", 0.5), bx, 2.75, -3.45);
+  }
+  box(30, 0.12, 2.2, M("#9C907C", 0.9), STREET.x, 0.06, -2.6);
+  const post = G(scene, STREET.x + 1.6, 0, -1.2);
+  cyl(0.05, 0.08, 3.2, M("#1E2420", 0.4, { metalness: 0.6 }), 0, 1.6, 0, post);
+  ball(0.16, E("#FFE2A0", 2.5), 0, 3.3, 0, post);
+  cyl(0.02, 0.2, 0.15, M("#1E2420", 0.4), 0, 3.5, 0, post);
+  const pl = new THREE.PointLight("#FFD9A0", 6, 8, 1.6); pl.position.set(STREET.x + 1.6, 3.2, -1.0); scene.add(pl);
+}
+// hotel salon
+{
+  box(14, 7, 0.4, M("#6E2E2A", 0.8), HOTEL.x, 3.5, -3.2);
+  for (let k = -3; k <= 3; k++) box(0.25, 7, 0.2, M("#C9A45A", 0.35, { metalness: 0.6 }), HOTEL.x + k * 2, 3.5, -2.95);
+  for (const s of [-1, 1]) box(1.2, 6, 0.3, M("#8E1F24", 0.9, { sheen: 1, sheenColor: new THREE.Color("#FF6A6A") }), HOTEL.x + s * 4.5, 3.3, -2.8);
+  const rug = new THREE.Mesh(new THREE.PlaneGeometry(9, 6), M("#7A2A22", 0.95)); rug.rotation.x = -Math.PI / 2; rug.position.set(HOTEL.x, 0.005, 0); rug.receiveShadow = true; scene.add(rug);
+  box(2.8, 0.06, 1.2, M("#2E5A3A", 0.9), HOTEL.x, 0.78, 0);
+  box(2.9, 0.06, 1.3, M("#4A2C1A", 0.4, { clearcoat: 0.6 }), HOTEL.x, 0.73, 0);
+  for (const sx of [-1.3, 1.3]) for (const sz of [-0.5, 0.5]) box(0.08, 0.72, 0.08, M("#4A2C1A", 0.4), HOTEL.x + sx, 0.36, sz);
+  const ch = G(scene, HOTEL.x, 4.3, 0);
+  ball(0.35, M("#E8C870", 0.2, { metalness: 0.9 }), 0, 0, 0, ch).scale.y = 0.4;
+  for (let k = 0; k < 8; k++) ball(0.07, E("#FFE7B0", 2.5), Math.cos(k / 8 * TAU) * 0.5, -0.1, Math.sin(k / 8 * TAU) * 0.5, ch);
+  const cl = new THREE.PointLight("#FFE0B0", 10, 10, 1.4); cl.position.set(HOTEL.x, 3.8, 0.5); scene.add(cl);
+}
+// the tower
+const signTex = canvasTex(512, 256, (c, w, h) => {
+  c.fillStyle = "#F4EBD6"; c.fillRect(0, 0, w, h); c.strokeStyle = "#8A1C1C"; c.lineWidth = 14; c.strokeRect(10, 10, w - 20, h - 20);
+  c.fillStyle = "#8A1C1C"; c.font = "bold 110px Georgia, serif"; c.textAlign = "center"; c.fillText("À VENDRE", w / 2, 165);
+});
+const sign = G(scene, TOWER.x + 0.0, 0, 3.6);
+{
+  const iron = M("#6B4C3A", 0.55, { metalness: 0.5 });
+  const T = G(scene, TOWER.x, 0, 0);
+  const Ht = 13, wAt = (y) => 3.1 * Math.pow(1 - y / Ht, 1.9) + 0.18;
+  const lv = [0, 0.8, 1.7, 2.7, 3.7, 4.8, 5.9, 7.0, 8.2, 9.4, 10.6, 11.8, 13];
+  const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+  for (let i = 0; i < lv.length - 1; i++) {
+    const y0 = lv[i], y1 = lv[i + 1], w0 = wAt(y0), w1 = wAt(y1);
+    const leg = (y) => Math.max(0.12, 0.55 * (1 - y / Ht));
+    for (const [cx, cz] of corners) {
+      const a = new THREE.Vector3(cx * w0, y0, cz * w0), b = new THREE.Vector3(cx * w1, y1, cz * w1);
+      beam(a, b, i < 4 ? 0.22 : 0.14, iron, T);
+      // inner leg rail
+      const ia = new THREE.Vector3(cx * (w0 - leg(y0)), y0, cz * (w0 - leg(y0))), ib = new THREE.Vector3(cx * (w1 - leg(y1)), y1, cz * (w1 - leg(y1)));
+      if (i < 5) beam(ia, ib, 0.1, iron, T);
+    }
+    for (let f = 0; f < 4; f++) {
+      const [ax, az] = corners[f], [bx, bz] = corners[(f + 1) % 4];
+      beam(new THREE.Vector3(ax * w0, y0, az * w0), new THREE.Vector3(bx * w1, y1, bz * w1), 0.045, iron, T);
+      beam(new THREE.Vector3(bx * w0, y0, bz * w0), new THREE.Vector3(ax * w1, y1, az * w1), 0.045, iron, T);
+    }
+  }
+  for (const [y, ext] of [[2.7, 0.5], [5.9, 0.35], [11.8, 0.2]]) {
+    const w = wAt(y) + ext; box(w * 2, 0.22, w * 2, iron, 0, y, 0, T);
+    box(w * 2 + 0.1, 0.12, 0.05, iron, 0, y + 0.25, w, T); box(w * 2 + 0.1, 0.12, 0.05, iron, 0, y + 0.25, -w, T);
+  }
+  for (let f = 0; f < 4; f++) {
+    const arch = shd(new THREE.Mesh(new THREE.TorusGeometry(1.75, 0.09, 10, 40, Math.PI), iron));
+    arch.position.set(f === 0 ? 0 : f === 2 ? 0 : (f === 1 ? 2.35 : -2.35), 0.95, f === 0 ? 2.35 : f === 2 ? -2.35 : 0);
+    arch.rotation.y = f % 2 ? Math.PI / 2 : 0; arch.scale.y = 0.95; T.add(arch);
+  }
+  cyl(0.06, 0.03, 1.4, iron, 0, 13.6, 0, T);
+  const sp = shd(new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.7), new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.8 })));
+  sp.position.y = 1.55; sign.add(sp);
+  cyl(0.035, 0.035, 1.3, M("#4A3020", 0.6), -0.5, 0.65, -0.02, sign); cyl(0.035, 0.035, 1.3, M("#4A3020", 0.6), 0.5, 0.65, -0.02, sign);
+}
+// station + train
+const train = G(scene, STATION.x, 0, 0);
+const smoke = [];
+{
+  for (const z of [-0.45, 0.45]) box(80, 0.06, 0.08, M("#555", 0.3, { metalness: 0.8 }), STATION.x, 0.05, z);
+  for (let k = -40; k < 40; k++) box(0.18, 0.04, 1.4, M("#4A3A2A", 0.9), STATION.x + k, 0.02, 0);
+  box(30, 0.5, 2.5, M("#8C8272", 0.9), STATION.x, 0.25, -2.2);
+  const blk = M("#1C1C20", 0.35, { metalness: 0.5 }), red = M("#7A1E1E", 0.5), gold = M("#C9A24A", 0.3, { metalness: 0.8 });
+  // locomotive (front faces +x)
+  cyl(0.55, 0.55, 2.6, blk, 1.2, 1.15, 0, train, 32).rotation.z = Math.PI / 2;
+  box(1.3, 1.9, 1.3, blk, -0.6, 1.25, 0, train);
+  box(1.4, 0.12, 1.4, red, -0.6, 2.25, 0, train);
+  cyl(0.15, 0.22, 0.7, blk, 2.0, 1.95, 0, train);
+  cyl(0.57, 0.57, 0.08, gold, 2.45, 1.15, 0, train).rotation.z = Math.PI / 2;
+  box(4.0, 0.25, 1.2, red, 0.5, 0.45, 0, train);
+  for (const wx of [-0.6, 0.6, 1.8]) for (const z of [-0.5, 0.5]) { const w = cyl(0.35, 0.35, 0.1, red, wx, 0.38, z, train); w.rotation.x = Math.PI / 2; }
+  // two carriages
+  for (const cxp of [-4.2, -8.6]) {
+    box(4.1, 1.7, 1.4, M("#2E4A3A", 0.6), cxp, 1.25, 0, train);
+    box(4.2, 0.15, 1.5, M("#1C1C20", 0.5), cxp, 2.15, 0, train);
+    for (let k = -1.5; k <= 1.5; k += 1) box(0.6, 0.55, 1.42, E("#FFD58A", 0.8), cxp + k, 1.5, 0, train);
+    for (const wx of [-1.4, 1.4]) for (const z of [-0.5, 0.5]) { const w = cyl(0.28, 0.28, 0.1, blk, cxp + wx, 0.3, z, train); w.rotation.x = Math.PI / 2; }
+  }
+  for (let k = 0; k < 14; k++) { const s = ball(0.4, M("#EDE6DA", 1, { transparent: true, opacity: 0.8 })); s.castShadow = false; scene.add(s); smoke.push(s); }
+}
+// money stacks
+const notes = [];
+for (let k = 0; k < 5; k++) {
+  const g = G(scene);
+  box(0.16, 0.05, 0.08, M("#7E9A6A", 0.8), 0, 0, 0, g); box(0.165, 0.052, 0.02, M("#E8E0C8", 0.8), 0, 0, 0, g);
+  notes.push(g);
+}
+
+// ---------- direction ----------
+const ease = (u) => { u = clamp(u); return u * u * (3 - 2 * u); };
+function camShot(t, a, b, eyeA, eyeB, tgtA, tgtB) {
+  const u = ease((t - a) / (b - a));
+  const e = eyeA.clone().lerp(eyeB, u), g = tgtA.clone().lerp(tgtB, u);
+  camera.position.copy(e); camera.lookAt(g);
+}
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const hideAll = () => { for (const h of [lustig, poisson, victim2, police, ...dealers]) h.root.visible = false; for (const n of notes) n.visible = false; newspaper.visible = false; briefcase.visible = false; };
+function lightAt(c) { sun.position.set(c.x + 4, 9, c.z + 6); sun.target.position.set(c.x, 0, c.z); }
+
+function direct(t) {
+  hideAll();
+  let shot = 0; while (shot < S.length - 2 && t >= S[shot + 1]) shot++;
+  const a = S[shot], b = S[shot + 1];
+  const bl = (h, s) => blinkAt(t, s);
+  switch (shot) {
+    case 0: case 1: case 2: { // street, newspaper
+      lightAt(STREET);
+      const lower = shot >= 1 ? smoothstep(7.7, 8.4, t) : 0;
+      newspaper.visible = true;
+      newspaper.position.set(0, lerp(0.12, -0.12, lower), lerp(0.42, 0.45, lower));
+      newspaper.rotation.x = lerp(0, -0.5, lower);
+      setPose(lustig, { x: 0.2, z: 0, armR: { x: lerp(-1.0, -0.6, lower), z: 0.35, ex: lerp(-1.25, -1.0, lower) }, armL: { x: lerp(-1.0, -0.6, lower), z: -0.35, ex: lerp(-1.25, -1.0, lower) },
+        head: { x: lerp(0.12, -0.02, lower), y: shot === 1 ? Math.sin(t * 2) * 0.05 : 0 }, blink: bl(lustig, 1), brow: shot === 1 ? 0.6 : 0, smile: shot === 1 ? 0.6 : 0.2 });
+      if (shot === 0) camShot(t, a, b, V(-1.5, 2.6, 7.5), V(0.3, 1.8, 4.6), V(0.2, 1.9, -1.5), V(0.2, 1.6, 0));
+      else if (shot === 1) camShot(t, a, b, V(0.4, 1.75, 1.9), V(0.3, 1.72, 1.55), V(0.2, 1.62, 0), V(0.2, 1.6, 0));
+      else { newspaper.position.set(0, 0.12, 0.42); newspaper.rotation.x = 0;
+        setPose(lustig, { x: 0.2, armR: { x: -1.0, z: 0.35, ex: -1.25 }, armL: { x: -1.0, z: -0.35, ex: -1.25 } });
+        camShot(t, a, b, V(0.15, 1.72, 1.6), V(0.2, 1.7, 1.15), V(0.2, 1.65, 0.4), V(0.2, 1.62, 0.4)); }
+      break;
+    }
+    case 3: { // fake official: confident pose, low angle
+      lightAt(STREET);
+      const adj = smoothstep(a + 0.3, a + 0.9, t) * (1 - smoothstep(a + 1.6, a + 2.2, t));
+      setPose(lustig, { x: 0.2, armL: { x: -0.9 * adj, z: -0.5 * adj - 0.08, ex: -1.9 * adj - 0.15 }, armR: { x: 0, z: 0.08, ex: -0.15 }, head: { x: -0.1 }, smile: 0.5, brow: 0.3, blink: bl(lustig, 2) });
+      camShot(t, a, b, V(-1.3, 0.7, 3.0), V(1.0, 0.6, 2.8), V(0.2, 1.4, 0), V(0.2, 1.45, 0));
+      break;
+    }
+    case 4: case 7: case 8: case 10: { // hotel
+      lightAt(HOTEL);
+      const H = HOTEL.x;
+      if (shot === 4) {
+        const pos = [[-1.0, -1.05, 0.25], [0.0, -1.05, 0], [1.0, -1.05, -0.25], [-1.0, 1.05, Math.PI - 0.25], [1.0, 1.05, Math.PI + 0.25]];
+        dealers.forEach((d, i) => setPose(d, { x: H + pos[i][0], z: pos[i][1], ry: pos[i][2], head: { x: 0.05, y: Math.sin(t + i) * 0.1 }, blink: bl(d, i + 3), smile: 0.1, armR: { x: -0.2, ex: -0.5 }, armL: { x: -0.2, ex: -0.5 } }));
+        setPose(poisson, { x: H + 0.05, z: 1.05, ry: Math.PI, head: { x: 0.05 }, blink: bl(poisson, 9) });
+        const shh = smoothstep(18.7, 19.0, t);
+        setPose(lustig, { x: H + 1.85, z: 0, ry: -Math.PI / 2, armL: { x: -0.4, z: 0, ex: -0.4 }, armR: { x: lerp(-0.3, -1.35, shh), z: lerp(0, -0.35, shh), ex: lerp(-0.5, -1.9, shh) }, head: { x: 0.05 * shh }, smile: lerp(0.4, 0, shh), blink: bl(lustig, 4) });
+        if (t < 18.5) camShot(t, a, 18.5, V(H - 3.6, 3.2, 4.2), V(H - 2.6, 2.6, 3.2), V(H + 0.2, 1.0, 0), V(H + 0.4, 1.1, 0));
+        else camShot(t, 18.5, b, V(H - 0.2, 1.75, 0.8), V(H + 0.0, 1.72, 0.7), V(H + 1.85, 1.6, 0), V(H + 1.85, 1.6, 0));
+      } else if (shot === 7) { // Poisson eager
+        const nod = Math.sin(t * 7) * 0.12;
+        setPose(poisson, { x: H, z: 0.9, ry: Math.PI * 0.85, armR: { x: -0.9, z: 0.4, ex: -1.4, ez: Math.sin(t * 9) * 0.25 }, armL: { x: -0.9, z: -0.4, ex: -1.4, ez: -Math.sin(t * 9) * 0.25 }, head: { x: nod }, smile: 0.9, brow: 0.8, blink: bl(poisson, 2) });
+        setPose(lustig, { x: H + 1.4, z: 0.4, ry: -Math.PI / 2 - 0.3, armR: { x: -0.2 }, armL: { x: -0.2 }, smile: 0.5, blink: bl(lustig, 6) });
+        camShot(t, a, b, V(H - 0.7, 1.6, -0.9), V(H - 0.4, 1.6, -0.55), V(H, 1.55, 0.9), V(H, 1.6, 0.9));
+      } else if (shot === 8) { // money
+        const u = smoothstep(a + 0.2, b - 0.2, t);
+        setPose(poisson, { x: H, z: 0.9, ry: Math.PI * 0.75, armR: { x: -1.1, z: 0.2, ex: -0.5 }, armL: { x: -1.1, z: -0.2, ex: -0.5 }, smile: 0.6, blink: bl(poisson, 3) });
+        setPose(lustig, { x: H + 1.2, z: 0.6, ry: -Math.PI / 2 - 0.5, armR: { x: -0.5, z: 0.2, ex: -0.9 }, armL: { x: -0.2 }, smile: 0.9, brow: 0.5, blink: bl(lustig, 7) });
+        briefcase.visible = true;
+        notes.forEach((n, k) => {
+          const s = clamp(u * 1.6 - k * 0.15);
+          n.visible = s < 1;
+          n.position.set(lerp(H + 0.45, H + 1.05, s), 1.15 + Math.sin(s * Math.PI) * 0.35 + k * 0.05 * (1 - s), lerp(0.85, 0.75, s));
+          n.rotation.set(0, s * 3, s * 1.5);
+        });
+        camShot(t, a, b, V(H + 0.6, 1.9, 3.2), V(H + 0.7, 1.7, 2.6), V(H + 0.7, 1.15, 0.7), V(H + 0.7, 1.2, 0.7));
+      } else { // shame
+        setPose(poisson, { x: H, z: 0.5, ry: 0.15, bow: 0.25, head: { x: 0.45, y: -0.1 }, armR: { x: 0.1, z: 0.05 }, armL: { x: 0.1, z: -0.05 }, smile: -0.6, frown: 1, blink: 0.45 });
+        camShot(t, a, b, V(H - 1.5, 1.4, 3.6), V(H - 0.6, 1.3, 2.4), V(H, 1.2, 0.5), V(H, 1.15, 0.5));
+      }
+      break;
+    }
+    case 5: case 6: { // tower
+      lightAt(V(TOWER.x, 0, 3));
+      sign.visible = true;
+      setPose(lustig, { x: TOWER.x + 1.3, z: 4.6, ry: -0.5, armL: { x: -0.4, z: -1.2, ex: -0.3 }, smile: 0.6, blink: bl(lustig, 8) });
+      if (shot === 5) camShot(t, a, b, V(TOWER.x + 3.5, 1.2, 10), V(TOWER.x + 2.2, 0.8, 9.2), V(TOWER.x + 0.4, 2.0, 2), V(TOWER.x, 7.5, 0));
+      else camShot(t, a, b, V(TOWER.x - 6, 3, 22), V(TOWER.x - 4, 4, 20), V(TOWER.x, 6, 0), V(TOWER.x, 6.3, 0));
+      break;
+    }
+    case 9: { // train leaves
+      lightAt(V(STATION.x + 2, 0, 0));
+      const u = (t - a) / (b - a);
+      train.position.x = STATION.x - 2 + u * u * 6;
+      smoke.forEach((s, k) => {
+        const age = ((t * 1.6 + k / smoke.length) % 1);
+        s.visible = true; s.position.set(train.position.x + 2.0 - age * 2.5, 2.3 + age * 2.2, Math.sin(k * 3) * 0.3 * age);
+        s.scale.setScalar(0.4 + age * 1.6); s.material.opacity = 0.75 * (1 - age);
+      });
+      camShot(t, a, b, V(STATION.x + 7, 1.6, 7.5), V(STATION.x + 8.5, 1.8, 7), V(STATION.x + 1, 1.3, 0), V(STATION.x + 2.5, 1.4, 0));
+      break;
+    }
+    case 11: case 12: case 13: { // the return, police, escape
+      lightAt(STREET);
+      const ph = t * 6.6;
+      if (shot === 11) {
+        const w = 1 - smoothstep(a + 2.2, a + 2.6, t);
+        const x = lerp(-3.5, -0.4, smoothstep(a, a + 2.6, t));
+        setPose(lustig, { x, z: 0.3, ry: lerp(Math.PI / 2, 0.5, smoothstep(a + 2.2, a + 2.8, t)), walk: w, phase: ph, smile: 0.8, blink: bl(lustig, 2),
+          armL: w < 0.5 ? { x: -0.5, z: -1.1, ex: -0.4 } : undefined });
+        setPose(victim2, { x: 1.2, z: 0.2, ry: -0.7, smile: 0.4, blink: bl(victim2, 5), head: { y: 0.1 } });
+        camShot(t, a, b, V(-0.5, 1.7, 5.2), V(0.2, 1.6, 4.4), V(-1, 1.2, 0), V(0.3, 1.2, 0));
+      } else if (shot === 12) {
+        const arrive = smoothstep(a, a + 1.4, t);
+        setPose(police, { x: lerp(4.5, 1.9, arrive), z: 0.6, ry: -Math.PI / 2 + arrive * 0.8, walk: 1 - arrive, phase: ph, frown: 1, smile: -0.2, blink: bl(police, 1) });
+        setPose(victim2, { x: 1.0, z: 0.2, ry: -1.0, armL: { x: -1.3, z: -0.3, ex: -0.1 }, frown: 1, smile: -0.5, blink: bl(victim2, 3) });
+        setPose(lustig, { x: -0.6, z: 0.3, ry: 0.6, smile: -0.4, brow: 1, blink: bl(lustig, 4), head: { y: 0.4 } });
+        camShot(t, a, b, V(0.5, 1.6, 5.4), V(0.6, 1.55, 4.8), V(0.5, 1.2, 0), V(0.6, 1.2, 0));
+      } else {
+        const run = smoothstep(a, a + 0.3, t);
+        setPose(lustig, { x: -0.6 - (t - a) * 3.2, z: 0.3, ry: -Math.PI / 2, walk: 1.4 * run, phase: t * 11, bow: 0.15, smile: 0.5, blink: 0 });
+        setPose(police, { x: 1.9 - (t - a) * 1.2, z: 0.6, ry: -Math.PI / 2, walk: 1.2, phase: t * 10, frown: 1, smile: -0.3, armL: { x: -1.8, z: -0.3, ex: -0.2 } });
+        setPose(victim2, { x: 1.0, z: 0.2, ry: -1.0, armL: { x: -1.3, z: -0.3, ex: -0.1 }, frown: 1, smile: -0.5 });
+        camShot(t, a, b, V(-1.5, 1.6, 5.0), V(-4.5, 1.6, 5.2), V(-1.5, 1.1, 0), V(-4.5, 1.1, 0));
+      }
+      break;
+    }
+    case 14: { // lesson at the tower
+      lightAt(V(TOWER.x, 0, 3));
+      setPose(lustig, { x: TOWER.x, z: 5.5, ry: Math.PI, armR: { x: 0, z: 0.1 }, armL: { x: 0, z: -0.1 }, blink: 0 });
+      camShot(t, a, b, V(TOWER.x + 0.5, 0.9, 13), V(TOWER.x + 0.2, 0.6, 11.5), V(TOWER.x, 4.5, 0), V(TOWER.x, 5.5, 0));
+      break;
+    }
+  }
+  if (shot !== 5 && shot !== 6 && shot !== 14) sign.visible = false;
+  if (shot !== 9) smoke.forEach((s) => (s.visible = false));
+}
+
+// ---------- 2D layer ----------
+const titles = [
+  [0.4, 7.4, "Paris, 1925", "", true],
+  [7.8, 9.5, "Victor Lustig", "escroc", true],
+  [12.8, 15.3, "Faux", "haut fonctionnaire", true],
+  [15.6, 18.5, "6 ferrailleurs", "réunis à l'hôtel", true],
+  [18.6, 19.4, "En secret…", "", true],
+  [19.6, 22.5, "À vendre :", "la Tour Eiffel", true],
+  [22.7, 24.1, "7 000 tonnes", "de fer", true],
+  [24.4, 27.5, "André Poisson", "veut gagner", true],
+  [27.8, 29.2, "L'argent", "encaissé", true],
+  [29.4, 30.9, "Direction", "Vienne", true],
+  [31.1, 34.0, "Trop honteux", "pour porter plainte", true],
+  [34.2, 37.9, "Il recommence !", "2ᵉ tentative", true],
+  [38.2, 40.3, "La police", "est prévenue", true],
+  [40.5, 42.1, "Fuite", "en Amérique", true],
+];
+function lesson(t) {
+  if (t < 42.3) return;
+  const { ctx, W, H } = st;
+  const dim = smoothstep(42.3, 43.0, t) * 0.55;
+  ctx.fillStyle = `rgba(14,10,6,${dim})`; ctx.fillRect(0, 0, W, H);
+  const items = [[42.4, "La leçon :", "#F2C46D", 110], [43.6, "Secrète", "#F4EBD6", 150], [44.4, "Urgente", "#F4EBD6", 150], [45.2, "Trop belle", "#F4EBD6", 150], [46.4, "= ARNAQUE", "#E0412F", 175]];
+  let y = H * 0.2;
+  for (const [t0, txt, col, size] of items) {
+    const al = smoothstep(t0, t0 + 0.2, t);
+    if (al > 0) {
+      const pop = 1 + (1 - smoothstep(t0, t0 + 0.25, t)) * 0.25;
+      ctx.save(); ctx.globalAlpha = al; ctx.textBaseline = "top";
+      const fs = fitText(ctx, txt, size * 1.15 * pop * (st.isPortrait ? 1 : 0.8), "Georgia, serif", st.safe.w - 32);
+      ctx.lineJoin = "round"; ctx.lineWidth = fs * 0.08; ctx.strokeStyle = "rgba(10,6,2,0.95)"; ctx.strokeText(txt, st.safe.left + 16, y);
+      ctx.fillStyle = col; ctx.fillText(txt, st.safe.left + 16, y); ctx.restore();
+    }
+    y += size * 1.45;
+  }
+}
+function fitText(ctx, txt, size, family, maxW) {
+  ctx.font = `700 ${size}px ${family}`;
+  const w = ctx.measureText(txt).width;
+  if (w > maxW) { size *= maxW / w; ctx.font = `700 ${size}px ${family}`; }
+  return size;
+}
+function title(txt, sub, al, opts = {}) {
+  const { ctx, W, H } = st;
+  ctx.save();
+  ctx.globalAlpha = al;
+  const band = ctx.createLinearGradient(0, 0, 0, H * 0.34);
+  band.addColorStop(0, "rgba(18,11,5,0.78)"); band.addColorStop(0.7, "rgba(18,11,5,0.35)"); band.addColorStop(1, "rgba(18,11,5,0)");
+  ctx.fillStyle = band; ctx.fillRect(0, 0, W, H * 0.34);
+  const x = st.safe.left + 16, maxW = st.safe.w - 32;
+  let y = st.safe.top + 70 - (1 - al) * 16;
+  ctx.textBaseline = "top"; ctx.shadowColor = "rgba(0,0,0,0.6)"; ctx.shadowBlur = 18; ctx.shadowOffsetY = 4;
+  const fam = "Georgia, 'Times New Roman', serif";
+  const s1 = fitText(ctx, txt, st.isPortrait ? 124 : 96, fam, maxW);
+  ctx.lineJoin = "round"; ctx.lineWidth = s1 * 0.08; ctx.strokeStyle = "rgba(20,12,4,0.9)";
+  ctx.strokeText(txt, x, y); ctx.fillStyle = "#FFF6E4"; ctx.fillText(txt, x, y);
+  if (sub) {
+    y += s1 * 1.12;
+    const s2 = fitText(ctx, sub, st.isPortrait ? 76 : 58, fam, maxW);
+    ctx.font = `italic 700 ${s2}px ${fam}`;
+    ctx.lineWidth = s2 * 0.1; ctx.strokeText(sub, x, y); ctx.fillStyle = "#F2C46D"; ctx.fillText(sub, x, y);
+  }
+  ctx.restore();
+}
+function filmLook(t) {
+  const { ctx, W, H } = st;
+  ctx.save();
+  ctx.globalCompositeOperation = "color"; ctx.globalAlpha = 0.42; ctx.fillStyle = "#7A5230"; ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+  const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.25, W / 2, H / 2, H * 0.75);
+  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(20,12,4,0.65)");
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  const fr = Math.floor(t * 24);
+  const r = createRng(fr * 31 + 7);
+  ctx.fillStyle = "rgba(255,244,220,0.10)";
+  for (let k = 0; k < 140; k++) ctx.fillRect(r() * W, r() * H, 2, 2);
+  ctx.fillStyle = "rgba(20,12,6,0.18)";
+  for (let k = 0; k < 90; k++) ctx.fillRect(r() * W, r() * H, 2, 2);
+  if (r() < 0.35) { ctx.fillStyle = "rgba(240,230,210,0.12)"; ctx.fillRect(r() * W, 0, 1.5, H); }
+  ctx.fillStyle = `rgba(255,240,210,${0.03 * Math.sin(t * 37) + 0.01})`; ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+}
+
+st.start((t) => {
+  direct(t);
+  world.renderToStage(st);
+  filmLook(t);
+  for (const [a, b, txt, sub] of titles) {
+    const al = smoothstep(a, a + 0.18, t) * (1 - smoothstep(b - 0.18, b, t));
+    if (al <= 0) continue;
+    title(txt, sub, al);
+  }
+  lesson(t);
+  const f = smoothstep(0.4, 0, t) + smoothstep(DUR - 0.5, DUR, t);
+  if (f > 0) { st.ctx.fillStyle = `rgba(0,0,0,${clamp(f)})`; st.ctx.fillRect(0, 0, st.W, st.H); }
+});
+</script>
+</body>
+</html>
