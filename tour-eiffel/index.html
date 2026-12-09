@@ -16,8 +16,12 @@ import { createPhysicalWorld, drawMonumentType } from "/core/runtime/physical-wo
 const DUR = 48.6, TAU = Math.PI * 2;
 // shot boundaries (film time = voice time + 0.5 s)
 const S = [0, 7.55, 9.6, 12.65, 15.45, 19.45, 22.6, 24.2, 27.6, 29.25, 30.95, 34.05, 38.0, 40.4, 42.15, DUR];
+const WARP = [[0, 0], [2.74, 2.07], [4.74, 3.64], [7.51, 5.89], [9.46, 7.75], [12.58, 10.7], [15.3, 13.23], [17.81, 15.72], [19.06, 17.3], [21.54, 19.26], [22.58, 20.19], [24.18, 21.68], [27.54, 24.68], [29.19, 26.1], [30.9, 27.8], [34.02, 30.56], [35.38, 31.94], [38.02, 34.33], [40.42, 36.63], [42.1, 38.22], [42.58, 38.87], [44.26, 40.29], [45.06, 41.07], [46.1, 41.96], [47.14, 43.1], [48.6, 44.6]];
+const REAL_DUR = 44.6;
+function pw(x, i, j) { for (let k = 1; k < WARP.length; k++) { const A = WARP[k - 1], B = WARP[k]; if (x <= B[i] || k === WARP.length - 1) { const u = (x - A[i]) / (B[i] - A[i] || 1); return A[j] + clamp(u, 0, 1) * (B[j] - A[j]); } } return x; }
+const fwd = (t) => pw(t, 0, 1), inv = (t) => pw(t, 1, 0);
 const st = new ExplainerStage({
-  id: "tour-eiffel-lustig", title: document.title, duration: DUR, bg: "#2A2118",
+  id: "tour-eiffel-lustig", title: document.title, duration: REAL_DUR, bg: "#2A2118",
   events: [
     { t: 0.2, sfx: "riser", gain: 0.4 }, { t: 3.9, sfx: "paper_flip" },
     ...S.slice(1, -1).map((t) => ({ t, sfx: "whoosh", gain: 0.28 })),
@@ -27,6 +31,7 @@ const st = new ExplainerStage({
     { t: 46.5, sfx: "impact" }
   ]
 });
+for (const e of st.meta.events) e.t = fwd(e.t);
 st.meta.bgm = "docu_drone";
 Object.defineProperties(st, { width: { get: () => st.W }, height: { get: () => st.H } });
 st.minimalHud = true;
@@ -529,17 +534,18 @@ function filmLook(t) {
   ctx.restore();
 }
 
-st.start((t) => {
+st.start((rt) => {
+  const t = inv(rt);
   direct(t);
   world.renderToStage(st);
-  filmLook(t);
+  filmLook(rt);
   for (const [a, b, txt, sub] of titles) {
     const al = smoothstep(a, a + 0.18, t) * (1 - smoothstep(b - 0.18, b, t));
     if (al <= 0) continue;
     title(txt, sub, al);
   }
   lesson(t);
-  const f = smoothstep(0.4, 0, t) + smoothstep(DUR - 0.5, DUR, t);
+  const f = smoothstep(0.4, 0, rt) + smoothstep(REAL_DUR - 0.5, REAL_DUR, rt);
   if (f > 0) { st.ctx.fillStyle = `rgba(0,0,0,${clamp(f)})`; st.ctx.fillRect(0, 0, st.W, st.H); }
 });
 </script>
